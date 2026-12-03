@@ -14,120 +14,184 @@ private func check(_ condition: Bool, _ message: String, line: Int = #line) thro
     }
 }
 
+enum TestOutcome {
+    case passed
+    case skipped
+}
+
 @main
 struct OptimizeGalleryTestRunner {
     static func main() async {
+        let strictMode = CommandLine.arguments.contains("--strict")
+            || ProcessInfo.processInfo.environment["CI_STRICT"] == "1"
+        let icnsOverridePath = parseOption("--icns")
+            ?? ProcessInfo.processInfo.environment["OPTIMIZE_GALLERY_ICNS_PATH"]
+
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("OptimizeGalleryTests-\(UUID().uuidString)", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: tempRoot) }
 
+            var passCount = 0
+            var skipCount = 0
+            func record(_ outcome: TestOutcome) {
+                switch outcome {
+                case .passed: passCount += 1
+                case .skipped: skipCount += 1
+                }
+            }
+
             try testOriginalNamingHandlesJpgAndJpegCollision(tempRoot: tempRoot)
             print("PASS: testOriginalNamingHandlesJpgAndJpegCollision")
+            record(.passed)
 
             try testPathContainmentAndScanExclusion(tempRoot: tempRoot)
             print("PASS: testPathContainmentAndScanExclusion")
+            record(.passed)
 
             try await testPhotoResizeOrientationMetadataAndAlphaFlatten(tempRoot: tempRoot)
             print("PASS: testPhotoResizeOrientationMetadataAndAlphaFlatten")
+            record(.passed)
 
             try await testVideoPreservesMultiAudioAndRespectsNoUpscale(tempRoot: tempRoot)
             print("PASS: testVideoPreservesMultiAudioAndRespectsNoUpscale")
+            record(.passed)
 
             try await testHDRVideoTonemapAndBloatGuard(tempRoot: tempRoot)
             print("PASS: testHDRVideoTonemapAndBloatGuard")
+            record(.passed)
 
             try await testBrokenCreationTimeRepairedAndH264ToHEVCBloatGuard(tempRoot: tempRoot)
             print("PASS: testBrokenCreationTimeRepairedAndH264ToHEVCBloatGuard")
+            record(.passed)
 
             try await testSummaryNegativeDeltaAndChunkedCopy(tempRoot: tempRoot)
             print("PASS: testSummaryNegativeDeltaAndChunkedCopy")
+            record(.passed)
 
-            try testAppIconIcnsChunkIntegrity()
-            print("PASS: testAppIconIcnsChunkIntegrity")
+            let icnsOutcome = try testAppIconIcnsChunkIntegrity(icnsOverridePath: icnsOverridePath)
+            record(icnsOutcome)
+            if case .passed = icnsOutcome {
+                print("PASS: testAppIconIcnsChunkIntegrity")
+            }
 
             try testBatchVsDiskCollisionDetection(tempRoot: tempRoot)
             print("PASS: testBatchVsDiskCollisionDetection")
+            record(.passed)
 
             try testSettingsDecodeIfPresentBackwardCompatibility()
             print("PASS: testSettingsDecodeIfPresentBackwardCompatibility")
+            record(.passed)
 
             try testSingleFileScanInput(tempRoot: tempRoot)
             print("PASS: testSingleFileScanInput")
+            record(.passed)
 
             try await testLibraryIndexCacheHitAndInvalidation(tempRoot: tempRoot)
             print("PASS: testLibraryIndexCacheHitAndInvalidation")
+            record(.passed)
 
             try testLibraryFilterByKindDateGPSAndSearch(tempRoot: tempRoot)
             print("PASS: testLibraryFilterByKindDateGPSAndSearch")
+            record(.passed)
 
             try await testThumbnailCachePhotoAndLRUEviction(tempRoot: tempRoot)
             print("PASS: testThumbnailCachePhotoAndLRUEviction")
+            record(.passed)
 
             try testPHashIdenticalRecompressedAndDifferent(tempRoot: tempRoot)
             print("PASS: testPHashIdenticalRecompressedAndDifferent")
+            record(.passed)
 
             try testDuplicatePrefilterAndPreferredKeep(tempRoot: tempRoot)
             print("PASS: testDuplicatePrefilterAndPreferredKeep")
+            record(.passed)
 
             try await testDuplicateFinderCorpusWithSuffixesAndLivePhotoExclusion(tempRoot: tempRoot)
             print("PASS: testDuplicateFinderCorpusWithSuffixesAndLivePhotoExclusion")
+            record(.passed)
 
             try testAICosineSimilarity()
             print("PASS: testAICosineSimilarity")
+            record(.passed)
 
             try testLaplacianSharpnessOrderingAndPickBestOfSeries(tempRoot: tempRoot)
             print("PASS: testLaplacianSharpnessOrderingAndPickBestOfSeries")
+            record(.passed)
 
             try testAICategoryClassificationAndFilter(tempRoot: tempRoot)
             print("PASS: testAICategoryClassificationAndFilter")
+            record(.passed)
 
-            await testVisionAnalyzeSmokeOrSkip(tempRoot: tempRoot)
+            record(await testVisionAnalyzeSmokeOrSkip(tempRoot: tempRoot))
 
             try testFilterByDateRangeAndDuplicates(tempRoot: tempRoot)
             print("PASS: testFilterByDateRangeAndDuplicates")
+            record(.passed)
 
             try testGPSCentroidAndLocationClustering(tempRoot: tempRoot)
             print("PASS: testGPSCentroidAndLocationClustering")
+            record(.passed)
 
             try await testStripGPSOnlyKeepsExif(tempRoot: tempRoot)
             print("PASS: testStripGPSOnlyKeepsExif")
+            record(.passed)
 
             try testSizeEstimateClamps()
             print("PASS: testSizeEstimateClamps")
+            record(.passed)
 
             try testPreviewShrinksAtQ85(tempRoot: tempRoot)
             print("PASS: testPreviewShrinksAtQ85")
+            record(.passed)
 
             try testFaceBlurKeepsDimensions(tempRoot: tempRoot)
             print("PASS: testFaceBlurKeepsDimensions")
+            record(.passed)
 
-            testVisionFaceDetectSmokeOrSkip()
+            record(testVisionFaceDetectSmokeOrSkip())
 
             try await testHTMLGalleryContainsAllItems(tempRoot: tempRoot)
             print("PASS: testHTMLGalleryContainsAllItems")
+            record(.passed)
 
-            try await testSlideshowDuration(tempRoot: tempRoot)
+            record(try await testSlideshowDuration(tempRoot: tempRoot))
 
-            try await testSlideshowSinglePhotoAndEmptyError(tempRoot: tempRoot)
+            record(try await testSlideshowSinglePhotoAndEmptyError(tempRoot: tempRoot))
 
             try await testStripGPSOnlyBloatGuardDoesNotKeepOriginal(tempRoot: tempRoot)
             print("PASS: testStripGPSOnlyBloatGuardDoesNotKeepOriginal")
+            record(.passed)
 
             try testFaceBlurPortraitOrientation(tempRoot: tempRoot)
             print("PASS: testFaceBlurPortraitOrientation")
+            record(.passed)
 
             try await testHTMLGalleryWithVideoPlaceholder(tempRoot: tempRoot)
             print("PASS: testHTMLGalleryWithVideoPlaceholder")
+            record(.passed)
 
-            try await testThumbnailCacheVideoAndStaleInvalidation(tempRoot: tempRoot)
+            record(try await testThumbnailCacheVideoAndStaleInvalidation(tempRoot: tempRoot))
 
+            print("SUMMARY: \(passCount) PASS, \(skipCount) SKIP")
+            if strictMode && skipCount > 0 {
+                fputs("TESTS_FAILED_STRICT: \(skipCount) test(s) skipped in strict mode\n", stderr)
+                exit(1)
+            }
             print("ALL_TESTS_PASSED")
         } catch {
             fputs("TEST_FAILED: \(error.localizedDescription)\n", stderr)
             exit(1)
         }
+    }
+
+    private static func parseOption(_ name: String) -> String? {
+        guard let idx = CommandLine.arguments.firstIndex(of: name),
+              idx + 1 < CommandLine.arguments.count else {
+            return nil
+        }
+        return CommandLine.arguments[idx + 1]
     }
 
     static func testOriginalNamingHandlesJpgAndJpegCollision(tempRoot: URL) throws {
@@ -540,12 +604,17 @@ struct OptimizeGalleryTestRunner {
         try check(MediaProcessor.uniqueRenamedURL(for: dst).lastPathComponent == "src_0.bin", "Expected src_0.bin")
     }
 
-    static func testAppIconIcnsChunkIntegrity() throws {
-        let icnsURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("OptimizeGallery.app/Contents/Resources/AppIcon.icns")
+    static func testAppIconIcnsChunkIntegrity(icnsOverridePath: String?) throws -> TestOutcome {
+        let icnsURL: URL
+        if let icnsOverridePath, !icnsOverridePath.isEmpty {
+            icnsURL = URL(fileURLWithPath: icnsOverridePath)
+        } else {
+            icnsURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("OptimizeGallery.app/Contents/Resources/AppIcon.icns")
+        }
         guard FileManager.default.fileExists(atPath: icnsURL.path) else {
-            print("SKIP: testAppIconIcnsChunkIntegrity (OptimizeGallery.app not built)")
-            return
+            print("SKIP: testAppIconIcnsChunkIntegrity (AppIcon.icns not found at \(icnsURL.path))")
+            return .skipped
         }
 
         let data = try Data(contentsOf: icnsURL)
@@ -605,6 +674,7 @@ struct OptimizeGalleryTestRunner {
 
         try check(offset == data.count, "Chunks did not walk cleanly to EOF (\(offset) != \(data.count))")
         try check(seenChunks == Set(expectedSizes.keys), "Missing expected chunks: \(Set(expectedSizes.keys).subtracting(seenChunks))")
+        return .passed
     }
 
     static func testBatchVsDiskCollisionDetection(tempRoot: URL) throws {
@@ -1059,7 +1129,7 @@ struct OptimizeGalleryTestRunner {
         try check(filtered.map(\.id) == ["person"], "Expected category filter to return only person")
     }
 
-    static func testVisionAnalyzeSmokeOrSkip(tempRoot: URL) async {
+    static func testVisionAnalyzeSmokeOrSkip(tempRoot: URL) async -> TestOutcome {
         let dir = tempRoot.appendingPathComponent("vision_smoke", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let imgURL = dir.appendingPathComponent("sample.jpg")
@@ -1068,8 +1138,10 @@ struct OptimizeGalleryTestRunner {
         let annotations = await AIAnalyzer.analyze(imageAt: imgURL)
         if annotations.featurePrint != nil {
             print("PASS: testVisionAnalyzeSmokeOrSkip (featurePrint count=\(annotations.featurePrint?.count ?? 0))")
+            return .passed
         } else {
             print("SKIP: testVisionAnalyzeSmokeOrSkip (Vision featurePrint unavailable in current runtime)")
+            return .skipped
         }
     }
 
@@ -1275,13 +1347,15 @@ struct OptimizeGalleryTestRunner {
         try check(!HelpTopic.comparisonPreview.title.isEmpty && !HelpTopic.faceBlur.title.isEmpty, "Expected E1/E3 HelpTopics")
     }
 
-    static func testVisionFaceDetectSmokeOrSkip() {
+    static func testVisionFaceDetectSmokeOrSkip() -> TestOutcome {
         let cg = makePatternCGImage(width: 320, height: 320, horizontalStripes: false)
         let rects = FaceBlurrer.detectFaceRects(in: cg)
         if rects.isEmpty {
             print("SKIP: testVisionFaceDetectSmokeOrSkip (no synthetic faces detected / runtime fallback)")
+            return .skipped
         } else {
             print("PASS: testVisionFaceDetectSmokeOrSkip (rects=\(rects.count))")
+            return .passed
         }
     }
 
@@ -1311,13 +1385,13 @@ struct OptimizeGalleryTestRunner {
         try check(!HelpTopic.exportTools.title.isEmpty, "Expected HelpTopic.exportTools")
     }
 
-    static func testSlideshowDuration(tempRoot: URL) async throws {
+    static func testSlideshowDuration(tempRoot: URL) async throws -> TestOutcome {
         try check(SlideshowExporter.clampedSecondsPerPhoto(0.5) >= 2.0, "Seconds per photo must be >= 2.0")
 
         guard let ffmpeg = MediaProcessor.findExecutable(named: "ffmpeg"),
               let ffprobe = MediaProcessor.findExecutable(named: "ffprobe") else {
             print("SKIP: testSlideshowDuration (ffmpeg/ffprobe not found)")
-            return
+            return .skipped
         }
 
         let dir = tempRoot.appendingPathComponent("slideshow_case", isDirectory: true)
@@ -1352,9 +1426,10 @@ struct OptimizeGalleryTestRunner {
         let actualDuration = meta.videoInfo?.durationSeconds ?? 0
         try check(actualDuration >= 3.8, "Expected ffprobe duration >= 3.8s, got \(actualDuration)")
         print("PASS: testSlideshowDuration (duration=\(String(format: "%.2f", actualDuration))s)")
+        return .passed
     }
 
-    static func testSlideshowSinglePhotoAndEmptyError(tempRoot: URL) async throws {
+    static func testSlideshowSinglePhotoAndEmptyError(tempRoot: URL) async throws -> TestOutcome {
         let dir = tempRoot.appendingPathComponent("slideshow_edge_case", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
@@ -1370,14 +1445,14 @@ struct OptimizeGalleryTestRunner {
             threwNoPhotos = true
         } catch SlideshowExportError.ffmpegNotFound {
             print("SKIP: testSlideshowSinglePhotoAndEmptyError (ffmpeg not found)")
-            return
+            return .skipped
         }
         try check(threwNoPhotos, "Expected noPhotosProvided when only video items are passed")
 
         guard let ffmpeg = MediaProcessor.findExecutable(named: "ffmpeg"),
               let ffprobe = MediaProcessor.findExecutable(named: "ffprobe") else {
             print("SKIP: testSlideshowSinglePhotoAndEmptyError (ffmpeg/ffprobe not found)")
-            return
+            return .skipped
         }
 
         let img1 = dir.appendingPathComponent("single.jpg")
@@ -1400,6 +1475,7 @@ struct OptimizeGalleryTestRunner {
         let dur = meta.videoInfo?.durationSeconds ?? 0
         try check(dur >= 1.9, "Expected single-photo slideshow duration >= 1.9s, got \(dur)")
         print("PASS: testSlideshowSinglePhotoAndEmptyError (duration=\(String(format: "%.2f", dur))s)")
+        return .passed
     }
 
     static func testStripGPSOnlyBloatGuardDoesNotKeepOriginal(tempRoot: URL) async throws {
@@ -1471,7 +1547,7 @@ struct OptimizeGalleryTestRunner {
         try check(html.contains("<div class=\"placeholder\">Видео</div>"), "Expected video placeholder in HTML when thumbnail unavailable")
     }
 
-    static func testThumbnailCacheVideoAndStaleInvalidation(tempRoot: URL) async throws {
+    static func testThumbnailCacheVideoAndStaleInvalidation(tempRoot: URL) async throws -> TestOutcome {
         let dir = tempRoot.appendingPathComponent("thumb_stale", isDirectory: true)
         let cacheDir = tempRoot.appendingPathComponent("thumb_stale_cache", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1493,7 +1569,7 @@ struct OptimizeGalleryTestRunner {
 
         guard let ffmpeg = MediaProcessor.findExecutable(named: "ffmpeg") else {
             print("SKIP: testThumbnailCacheVideoAndStaleInvalidation video part (ffmpeg not found)")
-            return
+            return .skipped
         }
         let img = dir.appendingPathComponent("frame.jpg")
         saveCGImage(makePatternCGImage(width: 320, height: 240, horizontalStripes: true), to: img, utType: "public.jpeg" as CFString, quality: 0.9)
@@ -1509,6 +1585,7 @@ struct OptimizeGalleryTestRunner {
         let vidThumb = await cache.thumbnail(for: vidItem)
         try check(vidThumb != nil && FileManager.default.fileExists(atPath: vidThumb!.path), "Expected video thumbnail generated via ffmpeg")
         print("PASS: testThumbnailCacheVideoAndStaleInvalidation")
+        return .passed
     }
 
     private static func makePatternCGImage(width: Int, height: Int, horizontalStripes: Bool) -> CGImage {

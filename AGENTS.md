@@ -17,7 +17,7 @@
 - **Build `.app` bundle:** `./build_app.sh`
 
 ## Engineering Guidelines
-1. **Keep core logic decoupled from UI:** Place image processing, metadata extraction, and data models in `OptimizeGalleryCore` (`Foundation`, `ImageIO`, `CoreGraphics`, `UniformTypeIdentifiers` only). Keep `SwiftUI` and `AppKit` in `OptimizeGallery`.
+1. **Keep core logic decoupled from UI:** Place image processing, metadata extraction, indexing, local Vision/CoreImage analysis, and data models in `OptimizeGalleryCore` (`Foundation`, `ImageIO`, `CoreGraphics`, `CoreImage`, `Vision`, `Accelerate`, `CryptoKit`, `UniformTypeIdentifiers` only). Keep `SwiftUI` and `AppKit` in `OptimizeGallery`.
 2. **ImageIO & Metadata safety:** Be careful with `CGImageSource` / `CGImageDestination` properties, color profiles, orientation tags, and EXIF/IPTC/GPS preservation or stripping rules. Always verify changes with `OptimizeGalleryTestRunner`.
 3. **Concurrency & UI performance:** Keep heavy image decoding/encoding off `@MainActor`. Avoid expensive work inside SwiftUI `body`.
 4. **Skills:** Activate the relevant project skills in `.agents/skills/` when working on SwiftUI views (`swiftui-expert-skill`), UI/UX visual design & layout polish (`swiftui-design-skill`, `ui-ux-pro-max`), macOS app/SPM packaging (`swift-dev`), or async/concurrent pipelines (`swift-concurrency`).
