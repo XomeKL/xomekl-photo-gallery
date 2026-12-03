@@ -123,14 +123,20 @@ final class FaceBlurViewModel: ObservableObject {
     @Published var error: String?
 
     private var runID: UInt64 = 0
+    private var blurTask: Task<Void, Never>?
+    private weak var activityCoordinator: ActivityCoordinator?
+    private var blurJobID: UUID?
+
+    func attach(activityCoordinator: ActivityCoordinator) {
+        self.activityCoordinator = activityCoordinator
+    }
 
     func selectImage(at url: URL) {
-        runID &+= 1
-        let currentRunID = runID
+        cancelBlur()
         sourceURL = url
         lastResult = nil
         error = nil
-        isProcessing = false
+        let currentRunID = runID
 
         Task { [weak self] in
             let cg = await Task.detached(priority: .userInitiated) {
@@ -143,30 +149,64 @@ final class FaceBlurViewModel: ObservableObject {
 
     func runBlur() async {
         guard let sourceURL, !isProcessing else { return }
-        runID &+= 1
+        cancelBlur()
         let currentRunID = runID
         isProcessing = true
         error = nil
         let radius = blurRadius
-
-        do {
-            let result = try await Task.detached(priority: .userInitiated) {
-                try FaceBlurrer.blurFaces(at: sourceURL, blurRadius: radius)
-            }.value
-            let blurredCG = await Task.detached(priority: .userInitiated) {
-                ComparisonPreview.loadDisplayCGImage(at: result.outputURL, maxDimension: 900)
-            }.value
-            guard runID == currentRunID, self.sourceURL == sourceURL else { return }
-            self.lastResult = result
-            if let blurredCG {
-                self.previewImage = NSImage(cgImage: blurredCG, size: NSSize(width: blurredCG.width, height: blurredCG.height))
-            }
-            self.isProcessing = false
-        } catch {
-            guard runID == currentRunID else { return }
-            self.error = error.localizedDescription
-            self.isProcessing = false
+        let jobID = activityCoordinator?.register(kind: .faceBlur, title: "Размытие лиц") { [weak self] in
+            await self?.cancelBlurAndWait()
         }
+        blurJobID = jobID
+
+        let task = Task { [weak self] in
+            defer {
+                if let jobID {
+                    self?.activityCoordinator?.unregister(jobID)
+                    if self?.blurJobID == jobID {
+                        self?.blurJobID = nil
+                    }
+                }
+            }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    try FaceBlurrer.blurFaces(at: sourceURL, blurRadius: radius)
+                }.value
+                try Task.checkCancellation()
+                let blurredCG = await Task.detached(priority: .userInitiated) {
+                    ComparisonPreview.loadDisplayCGImage(at: result.outputURL, maxDimension: 900)
+                }.value
+                guard !Task.isCancelled, let vm = self, vm.runID == currentRunID, vm.sourceURL == sourceURL else { return }
+                vm.lastResult = result
+                if let blurredCG {
+                    vm.previewImage = NSImage(cgImage: blurredCG, size: NSSize(width: blurredCG.width, height: blurredCG.height))
+                }
+                vm.isProcessing = false
+            } catch is CancellationError {
+                guard let vm = self, vm.runID == currentRunID else { return }
+                vm.isProcessing = false
+            } catch {
+                guard let vm = self, vm.runID == currentRunID else { return }
+                vm.error = error.localizedDescription
+                vm.isProcessing = false
+            }
+        }
+
+        blurTask = task
+        await task.value
+    }
+
+    func cancelBlur() {
+        runID &+= 1
+        blurTask?.cancel()
+        blurTask = nil
+        isProcessing = false
+    }
+
+    func cancelBlurAndWait() async {
+        let task = blurTask
+        cancelBlur()
+        await task?.value
     }
 }
 
@@ -183,6 +223,14 @@ final class ExportToolsViewModel: ObservableObject {
     private var slideshowTask: Task<Void, Never>?
     private var htmlRunID: UInt64 = 0
     private var slideshowRunID: UInt64 = 0
+    private weak var activityCoordinator: ActivityCoordinator?
+    private var htmlJobID: UUID?
+    private var slideshowJobID: UUID?
+    private var slideshowTracker: ActiveProcessTracker?
+
+    func attach(activityCoordinator: ActivityCoordinator) {
+        self.activityCoordinator = activityCoordinator
+    }
 
     func exportHTML(items: [MediaLibraryItem], to directory: URL) async {
         guard !items.isEmpty, !isExportingHTML else { return }
@@ -191,8 +239,20 @@ final class ExportToolsViewModel: ObservableObject {
         let currentRunID = htmlRunID
         isExportingHTML = true
         error = nil
+        let jobID = activityCoordinator?.register(kind: .htmlExport, title: "Экспорт HTML-галереи") { [weak self] in
+            await self?.cancelHTMLAndWait()
+        }
+        htmlJobID = jobID
 
         let task = Task { [weak self] in
+            defer {
+                if let jobID {
+                    self?.activityCoordinator?.unregister(jobID)
+                    if self?.htmlJobID == jobID {
+                        self?.htmlJobID = nil
+                    }
+                }
+            }
             do {
                 let result = try await HTMLGalleryExporter.export(items: items, to: directory)
                 guard !Task.isCancelled, let vm = self, vm.htmlRunID == currentRunID else { return }
@@ -211,6 +271,19 @@ final class ExportToolsViewModel: ObservableObject {
         await task.value
     }
 
+    func cancelHTML() {
+        htmlRunID &+= 1
+        htmlTask?.cancel()
+        htmlTask = nil
+        isExportingHTML = false
+    }
+
+    func cancelHTMLAndWait() async {
+        let task = htmlTask
+        cancelHTML()
+        await task?.value
+    }
+
     func exportSlideshow(items: [MediaLibraryItem], to fileURL: URL) async {
         let photos = items.filter { $0.kind == .photo }
         guard !photos.isEmpty else {
@@ -223,13 +296,29 @@ final class ExportToolsViewModel: ObservableObject {
         isExportingSlideshow = true
         error = nil
         let duration = secondsPerPhoto
+        let tracker = ActiveProcessTracker()
+        slideshowTracker = tracker
+        let jobID = activityCoordinator?.register(kind: .slideshowExport, title: "Экспорт слайд-шоу") { [weak self] in
+            await self?.cancelSlideshowAndWait()
+        }
+        slideshowJobID = jobID
 
         let task = Task { [weak self] in
+            defer {
+                if let jobID {
+                    self?.activityCoordinator?.unregister(jobID)
+                    if self?.slideshowJobID == jobID {
+                        self?.slideshowJobID = nil
+                        self?.slideshowTracker = nil
+                    }
+                }
+            }
             do {
                 let result = try await SlideshowExporter.export(
                     items: photos,
                     to: fileURL,
-                    secondsPerPhoto: duration
+                    secondsPerPhoto: duration,
+                    tracker: tracker
                 )
                 guard !Task.isCancelled, let vm = self, vm.slideshowRunID == currentRunID else { return }
                 vm.lastSlideshowResult = result
@@ -249,8 +338,27 @@ final class ExportToolsViewModel: ObservableObject {
 
     func cancelSlideshow() {
         slideshowRunID &+= 1
+        slideshowTracker?.cancelAll()
         slideshowTask?.cancel()
         slideshowTask = nil
         isExportingSlideshow = false
+    }
+
+    func cancelSlideshowAndWait() async {
+        let task = slideshowTask
+        let tracker = slideshowTracker
+        cancelSlideshow()
+        await withTaskGroup(of: Void.self) { group in
+            if let tracker {
+                group.addTask {
+                    _ = await tracker.waitForAllToExit(timeout: 5)
+                }
+            }
+            if let task {
+                group.addTask {
+                    await task.value
+                }
+            }
+        }
     }
 }

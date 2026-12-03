@@ -174,6 +174,50 @@ struct OptimizeGalleryTestRunner {
 
             record(try await testThumbnailCacheVideoAndStaleInvalidation(tempRoot: tempRoot))
 
+            try await testActivityCoordinatorCancelAllWaits()
+            print("PASS: testActivityCoordinatorCancelAllWaits")
+            record(.passed)
+
+            try await testTerminateBlockedWhileActive()
+            print("PASS: testTerminateBlockedWhileActive")
+            record(.passed)
+
+            try await testActiveProcessTrackerForceKillOnTimeout()
+            print("PASS: testActiveProcessTrackerForceKillOnTimeout")
+            record(.passed)
+
+            try testTempArtifactCleanerRemovesOnlyKnownFiles(tempRoot: tempRoot)
+            print("PASS: testTempArtifactCleanerRemovesOnlyKnownFiles")
+            record(.passed)
+
+            try testJobJournalRoundTrip(tempRoot: tempRoot)
+            print("PASS: testJobJournalRoundTrip")
+            record(.passed)
+
+            try testResumeSkipsDoneFiles(tempRoot: tempRoot)
+            print("PASS: testResumeSkipsDoneFiles")
+            record(.passed)
+
+            try testResumeInvalidatesWhenDestMissing(tempRoot: tempRoot)
+            print("PASS: testResumeInvalidatesWhenDestMissing")
+            record(.passed)
+
+            try testResumeInvalidatesWhenSettingsChanged(tempRoot: tempRoot)
+            print("PASS: testResumeInvalidatesWhenSettingsChanged")
+            record(.passed)
+
+            try testResumeUploadStageOnlyCopiesRemaining(tempRoot: tempRoot)
+            print("PASS: testResumeUploadStageOnlyCopiesRemaining")
+            record(.passed)
+
+            try testJournalKeepsLastFive(tempRoot: tempRoot)
+            print("PASS: testJournalKeepsLastFive")
+            record(.passed)
+
+            try testHelpTopicsExitAndResumePopulated()
+            print("PASS: testHelpTopicsExitAndResumePopulated")
+            record(.passed)
+
             print("SUMMARY: \(passCount) PASS, \(skipCount) SKIP")
             if strictMode && skipCount > 0 {
                 fputs("TESTS_FAILED_STRICT: \(skipCount) test(s) skipped in strict mode\n", stderr)
@@ -1586,6 +1630,434 @@ struct OptimizeGalleryTestRunner {
         try check(vidThumb != nil && FileManager.default.fileExists(atPath: vidThumb!.path), "Expected video thumbnail generated via ffmpeg")
         print("PASS: testThumbnailCacheVideoAndStaleInvalidation")
         return .passed
+    }
+
+    @MainActor
+    static func testActivityCoordinatorCancelAllWaits() async throws {
+        let coordinator = ActivityCoordinator()
+        try check(!coordinator.hasActiveWork, "Expected empty ActivityCoordinator initially")
+        try check(coordinator.activeJobs.isEmpty, "Expected no activeJobs initially")
+
+        // Empty cancelAllAndWait should be a no-op
+        await coordinator.cancelAllAndWait()
+
+        var completed: [String] = []
+        var job1ID: UUID!
+        var job2ID: UUID!
+        var job3ID: UUID!
+
+        job1ID = coordinator.register(kind: .processing, title: "Job 1") {
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            completed.append("job1")
+            coordinator.unregister(job1ID)
+        }
+        job2ID = coordinator.register(kind: .indexing, title: "Job 2") {
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            completed.append("job2")
+            coordinator.unregister(job2ID)
+        }
+        // Job 3 does not unregister inside cancel, testing manual unregister afterwards
+        job3ID = coordinator.register(kind: .duplicateScan, title: "Job 3") {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            completed.append("job3")
+        }
+
+        // Re-registering same ID updates in place without duplicating
+        let updatedID = coordinator.register(ActiveJob(id: job3ID, kind: .duplicateScan, title: "Job 3 Updated") {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            completed.append("job3-updated")
+        })
+        try check(updatedID == job3ID, "Expected re-register to preserve job ID")
+        try check(coordinator.hasActiveWork, "Expected hasActiveWork == true when jobs are registered")
+        try check(coordinator.activeJobs.count == 3, "Expected 3 active jobs, got \(coordinator.activeJobs.count)")
+        try check(coordinator.activeJobs.last?.title == "Job 3 Updated", "Expected updated job title")
+
+        await coordinator.cancelAllAndWait()
+
+        try check(
+            Set(completed) == ["job1", "job2", "job3-updated"],
+            "Expected all cancel handlers to finish before cancelAllAndWait() returns, got \(completed)"
+        )
+        try check(coordinator.activeJobs.map(\.id) == [job3ID], "Expected job1 and job2 unregistered during cancel, leaving only job3")
+        try check(coordinator.hasActiveWork, "Expected hasActiveWork == true while job3 remains registered")
+
+        coordinator.unregister(job3ID)
+        try check(!coordinator.hasActiveWork, "Expected hasActiveWork == false after unregistering last job")
+        try check(coordinator.activeJobs.isEmpty, "Expected activeJobs to be empty after unregistering last job")
+    }
+
+    @MainActor
+    static func testTerminateBlockedWhileActive() async throws {
+        try check(
+            TerminatePolicy.decide(activeJobs: []) == .immediate,
+            "Expected .immediate when no active jobs"
+        )
+
+        let d1 = ActiveJobDescriptor(kind: .processing, title: "Optimize")
+        let d2 = ActiveJobDescriptor(kind: .aiAnalysis, title: "AI")
+
+        try check(
+            TerminatePolicy.decide(activeJobs: [d1]) == .ask(activeCount: 1),
+            "Expected .ask(activeCount: 1) when 1 job is active"
+        )
+        try check(
+            TerminatePolicy.decide(activeJobs: [d1, d2]) == .ask(activeCount: 2),
+            "Expected .ask(activeCount: 2) when 2 jobs are active"
+        )
+
+        let coordinator = ActivityCoordinator()
+        let id = coordinator.register(kind: .faceBlur, title: "Blur") {}
+        try check(
+            TerminatePolicy.decide(activeJobs: coordinator.activeJobs) == .ask(activeCount: 1),
+            "Expected coordinator with active job to block immediate termination"
+        )
+
+        coordinator.unregister(id)
+        try check(
+            TerminatePolicy.decide(activeJobs: coordinator.activeJobs) == .immediate,
+            "Expected coordinator after unregister to allow immediate termination"
+        )
+    }
+
+    static func testActiveProcessTrackerForceKillOnTimeout() async throws {
+        let tracker = ActiveProcessTracker()
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "trap '' TERM; sleep 60"]
+
+        try process.run()
+        // Allow /bin/sh to install the SIGTERM trap before cancelAll() sends SIGTERM.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        let id = tracker.register(process)
+        defer {
+            if process.isRunning {
+                Darwin.kill(process.processIdentifier, SIGKILL)
+            }
+            tracker.unregister(id)
+        }
+
+        try check(tracker.activeCount == 1, "Expected activeCount == 1 after register")
+        tracker.cancelAll()
+        try check(tracker.isCancelled, "Expected tracker.isCancelled == true after cancelAll()")
+
+        let exitedCleanly = await tracker.waitForAllToExit(timeout: 0.3)
+        try check(!exitedCleanly, "Expected waitForAllToExit to time out and trigger forceKillAll()")
+
+        process.waitUntilExit()
+        tracker.unregister(id)
+
+        try check(!process.isRunning, "Expected process to be killed by SIGKILL")
+        try check(tracker.activeCount == 0, "Expected activeCount == 0 after unregister")
+    }
+
+    static func testTempArtifactCleanerRemovesOnlyKnownFiles(tempRoot: URL) throws {
+        let fm = FileManager.default
+        let dir = tempRoot.appendingPathComponent("cleaner-\(UUID().uuidString)", isDirectory: true)
+        let nested = dir.appendingPathComponent("nested", isDirectory: true)
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+
+        let runID = UUID()
+        let otherID = UUID()
+
+        let ownPart = dir.appendingPathComponent(".photo.jpg.ogpart.\(runID.uuidString).\(UUID().uuidString)")
+        let ownTemp = dir.appendingPathComponent("\(UUID().uuidString).\(runID.uuidString).mp4")
+        let ownNested = nested.appendingPathComponent(".nested.jpg.ogpart.\(runID.uuidString).\(UUID().uuidString)")
+        let foreignPart = dir.appendingPathComponent(".other.jpg.ogpart.\(otherID.uuidString).\(UUID().uuidString)")
+        let normalPhoto = dir.appendingPathComponent("photo.jpg")
+
+        for url in [ownPart, ownTemp, ownNested, foreignPart, normalPhoto] {
+            try Data("test".utf8).write(to: url)
+        }
+
+        let nonexistent = dir.appendingPathComponent("does-not-exist", isDirectory: true)
+        let removed = TempArtifactCleaner.clean(runID: runID, in: [dir, nonexistent])
+
+        try check(removed == 3, "Expected 3 removed artifacts, got \(removed)")
+        try check(!fm.fileExists(atPath: ownPart.path), "Expected own .ogpart file to be removed")
+        try check(!fm.fileExists(atPath: ownTemp.path), "Expected own temp mp4 file to be removed")
+        try check(!fm.fileExists(atPath: ownNested.path), "Expected own nested .ogpart file to be removed")
+        try check(fm.fileExists(atPath: foreignPart.path), "Expected foreign .ogpart file to remain")
+        try check(fm.fileExists(atPath: normalPhoto.path), "Expected normal photo.jpg to remain")
+    }
+
+    static func testJobJournalRoundTrip(tempRoot: URL) throws {
+        let storeDir = tempRoot.appendingPathComponent("journal-roundtrip", isDirectory: true)
+        let store = JobJournalStore(directory: storeDir)
+
+        var settings = ProcessingSettings()
+        settings.preset = .compact
+        settings.photoFormat = .heic
+        let hash1 = JobJournal.computeSettingsHash(settings)
+        let hash2 = JobJournal.computeSettingsHash(settings)
+        try check(!hash1.isEmpty && hash1 == hash2, "Expected deterministic non-empty settingsHash")
+
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let entry = JobEntry(
+            srcPath: "/in/IMG_0001.jpg",
+            srcSize: 2048,
+            srcModified: now,
+            destRelativePath: "2026/IMG_0001.heic",
+            destSize: 1024,
+            captureDate: now,
+            serverRelativePath: "2026/IMG_0001_0.heic",
+            localStatus: .done,
+            uploadStatus: .done,
+            error: nil
+        )
+        let journal = JobJournal(
+            inputRoot: "/in",
+            outputRoot: "/out",
+            serverRoot: "/Volumes/NAS/Photo",
+            settingsHash: hash1,
+            startedAt: now,
+            updatedAt: now.addingTimeInterval(5),
+            interruptedAt: now.addingTimeInterval(4),
+            completedAt: nil,
+            phase: .uploadingToServer,
+            currentEntryIndex: 0,
+            entries: [entry]
+        )
+
+        try store.save(journal)
+        let loaded = try store.load(jobID: journal.jobID)
+        try check(loaded == journal, "Expected loaded JobJournal to match saved journal")
+    }
+
+    static func testResumeSkipsDoneFiles(tempRoot: URL) throws {
+        let fm = FileManager.default
+        let root = tempRoot.appendingPathComponent("resume-skip", isDirectory: true)
+        let inDir = root.appendingPathComponent("in", isDirectory: true)
+        let outDir = root.appendingPathComponent("out", isDirectory: true)
+        try fm.createDirectory(at: inDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let settings = ProcessingSettings()
+        let hash = JobJournal.computeSettingsHash(settings)
+        let now = Date(timeIntervalSince1970: 1_760_000_100)
+
+        var entries: [JobEntry] = []
+        var currentItems: [(srcPath: String, srcSize: Int64, srcModified: Date)] = []
+
+        for i in 0..<10 {
+            let srcURL = inDir.appendingPathComponent("IMG_\(i).jpg")
+            let destRel = "IMG_\(i).jpg"
+            let destURL = outDir.appendingPathComponent(destRel)
+            try Data(repeating: UInt8(i), count: 200).write(to: srcURL)
+
+            let isDone = i < 6
+            if isDone {
+                try Data(repeating: UInt8(i), count: 120).write(to: destURL)
+            }
+
+            entries.append(JobEntry(
+                srcPath: srcURL.path,
+                srcSize: 200,
+                srcModified: now,
+                destRelativePath: destRel,
+                destSize: isDone ? 120 : nil,
+                captureDate: now,
+                localStatus: isDone ? .done : .pending
+            ))
+            currentItems.append((srcPath: srcURL.path, srcSize: 200, srcModified: now))
+        }
+
+        let journal = JobJournal(
+            inputRoot: inDir.path,
+            outputRoot: outDir.path,
+            settingsHash: hash,
+            startedAt: now,
+            updatedAt: now,
+            interruptedAt: now,
+            phase: .processingMedia,
+            entries: entries
+        )
+
+        let plan = JobJournal.buildResumePlan(from: journal, currentItems: currentItems, settings: settings)
+        try check(!plan.settingsChanged, "Expected settingsChanged == false")
+        try check(plan.doneLocalCount == 6, "Expected 6 confirmed done, got \(plan.doneLocalCount)")
+        try check(plan.remainingLocalCount == 4, "Expected 4 remaining, got \(plan.remainingLocalCount)")
+        try check(plan.prefilledDestRelativePaths.count == 10, "Expected 10 prefilled paths")
+
+        // Verify OutputNameAllocator.reserve prevents _0 collisions when reusing pre-allocated paths
+        let allocator = OutputNameAllocator()
+        for rel in plan.prefilledDestRelativePaths {
+            allocator.reserve(in: outDir, relativePath: rel)
+        }
+        // Reusing saved destRelativePath directly for remaining item 6..9 gives IMG_6.jpg without _0
+        for i in 6..<10 {
+            let entry = plan.entriesBySrcPath[currentItems[i].srcPath]!
+            let reused = outDir.appendingPathComponent(entry.destRelativePath)
+            try check(reused.lastPathComponent == "IMG_\(i).jpg", "Expected no _0 suffix on resumed item, got \(reused.lastPathComponent)")
+        }
+        // Meanwhile allocating a brand-new item with same name as a reserved path gets _0 (not colliding)
+        var settingsOrig = settings
+        settingsOrig.namingPreset = .original
+        settingsOrig.folderStructure = .flatten
+        let extraItem = MediaItem(url: inDir.appendingPathComponent("IMG_6.jpg"), relativeSubfolder: "", kind: .photo, fileSize: 200)
+        let extraAlloc = try MediaProcessor.allocateDestination(
+            for: extraItem,
+            captureDate: now,
+            outputRoot: outDir,
+            settings: settingsOrig,
+            allocator: allocator
+        )
+        try check(extraAlloc.lastPathComponent == "IMG_6_0.jpg", "Expected reserved path to force _0 only for genuinely new collision, got \(extraAlloc.lastPathComponent)")
+    }
+
+    static func testResumeInvalidatesWhenDestMissing(tempRoot: URL) throws {
+        let fm = FileManager.default
+        let root = tempRoot.appendingPathComponent("resume-missing", isDirectory: true)
+        let inDir = root.appendingPathComponent("in", isDirectory: true)
+        let outDir = root.appendingPathComponent("out", isDirectory: true)
+        try fm.createDirectory(at: inDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let settings = ProcessingSettings()
+        let hash = JobJournal.computeSettingsHash(settings)
+        let now = Date(timeIntervalSince1970: 1_760_000_200)
+
+        var entries: [JobEntry] = []
+        var currentItems: [(srcPath: String, srcSize: Int64, srcModified: Date)] = []
+
+        for i in 0..<6 {
+            let srcPath = inDir.appendingPathComponent("P_\(i).jpg").path
+            let destRel = "P_\(i).jpg"
+            let destURL = outDir.appendingPathComponent(destRel)
+            if i != 2 {
+                // Delete/omit P_2.jpg on disk
+                try Data(repeating: 1, count: 80).write(to: destURL)
+            }
+            entries.append(JobEntry(
+                srcPath: srcPath,
+                srcSize: 150,
+                srcModified: now,
+                destRelativePath: destRel,
+                destSize: 80,
+                captureDate: now,
+                localStatus: .done
+            ))
+            currentItems.append((srcPath: srcPath, srcSize: 150, srcModified: now))
+        }
+
+        let journal = JobJournal(
+            inputRoot: inDir.path,
+            outputRoot: outDir.path,
+            settingsHash: hash,
+            entries: entries
+        )
+
+        let plan = JobJournal.buildResumePlan(from: journal, currentItems: currentItems, settings: settings)
+        try check(plan.doneLocalCount == 5, "Expected confirmedLocalDone to drop from 6 to 5 when 1 dest file is missing, got \(plan.doneLocalCount)")
+        try check(!plan.confirmedLocalDone.contains(inDir.appendingPathComponent("P_2.jpg").path), "Expected missing dest file not to be confirmed")
+    }
+
+    static func testResumeInvalidatesWhenSettingsChanged(tempRoot: URL) throws {
+        let root = tempRoot.appendingPathComponent("resume-settings", isDirectory: true)
+        var settings1 = ProcessingSettings()
+        settings1.photoQuality = 0.85
+
+        var settings2 = settings1
+        settings2.photoQuality = 0.75
+
+        let journal = JobJournal(
+            inputRoot: root.appendingPathComponent("in").path,
+            outputRoot: root.appendingPathComponent("out").path,
+            settingsHash: JobJournal.computeSettingsHash(settings1),
+            entries: []
+        )
+
+        let plan = JobJournal.buildResumePlan(from: journal, currentItems: [], settings: settings2)
+        try check(plan.settingsChanged, "Expected settingsChanged == true when settings differ")
+    }
+
+    static func testResumeUploadStageOnlyCopiesRemaining(tempRoot: URL) throws {
+        let fm = FileManager.default
+        let root = tempRoot.appendingPathComponent("resume-upload", isDirectory: true)
+        let inDir = root.appendingPathComponent("in", isDirectory: true)
+        let outDir = root.appendingPathComponent("out", isDirectory: true)
+        let srvDir = root.appendingPathComponent("srv", isDirectory: true)
+        try fm.createDirectory(at: inDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: srvDir, withIntermediateDirectories: true)
+
+        let settings = ProcessingSettings()
+        let hash = JobJournal.computeSettingsHash(settings)
+        let now = Date(timeIntervalSince1970: 1_760_000_300)
+
+        var entries: [JobEntry] = []
+        var currentItems: [(srcPath: String, srcSize: Int64, srcModified: Date)] = []
+
+        for i in 0..<4 {
+            let srcPath = inDir.appendingPathComponent("U_\(i).jpg").path
+            let destRel = "U_\(i).jpg"
+            let destURL = outDir.appendingPathComponent(destRel)
+            try Data(repeating: 2, count: 90).write(to: destURL)
+
+            let uploaded = i < 2
+            let serverRel: String? = uploaded ? (i == 1 ? "U_1_1.jpg" : destRel) : nil
+            if let serverRel {
+                try Data(repeating: 2, count: 90).write(to: srvDir.appendingPathComponent(serverRel))
+            }
+
+            entries.append(JobEntry(
+                srcPath: srcPath,
+                srcSize: 100,
+                srcModified: now,
+                destRelativePath: destRel,
+                destSize: 90,
+                captureDate: now,
+                serverRelativePath: serverRel,
+                localStatus: .done,
+                uploadStatus: uploaded ? .done : .pending
+            ))
+            currentItems.append((srcPath: srcPath, srcSize: 100, srcModified: now))
+        }
+
+        let journal = JobJournal(
+            inputRoot: inDir.path,
+            outputRoot: outDir.path,
+            serverRoot: srvDir.path,
+            settingsHash: hash,
+            phase: .uploadingToServer,
+            entries: entries
+        )
+
+        let plan = JobJournal.buildResumePlan(from: journal, currentItems: currentItems, settings: settings)
+        try check(plan.doneLocalCount == 4, "Expected all 4 local done, got \(plan.doneLocalCount)")
+        try check(plan.doneUploadCount == 2, "Expected 2 confirmed uploads (including renamed serverRelativePath), got \(plan.doneUploadCount)")
+        try check(plan.remainingUploadCount == 2, "Expected 2 remaining uploads, got \(plan.remainingUploadCount)")
+    }
+
+    static func testJournalKeepsLastFive(tempRoot: URL) throws {
+        let storeDir = tempRoot.appendingPathComponent("journal-prune", isDirectory: true)
+        let store = JobJournalStore(directory: storeDir)
+
+        let base = Date(timeIntervalSince1970: 1_760_001_000)
+        var idsByAge: [UUID] = []
+        for i in 0..<7 {
+            let j = JobJournal(
+                inputRoot: "/in",
+                outputRoot: "/out",
+                settingsHash: "h",
+                startedAt: base.addingTimeInterval(Double(i)),
+                updatedAt: base.addingTimeInterval(Double(i * 10)),
+                completedAt: base.addingTimeInterval(Double(i * 10 + 1))
+            )
+            idsByAge.append(j.jobID)
+            try store.save(j)
+        }
+
+        store.pruneKeepingLatest(5)
+        let remaining = store.listJournals()
+        try check(remaining.count == 5, "Expected 5 journals remaining after prune, got \(remaining.count)")
+        let expectedNewestIDs = Set(idsByAge.suffix(5))
+        try check(Set(remaining.map(\.jobID)) == expectedNewestIDs, "Expected 5 newest journals to remain")
+    }
+
+    static func testHelpTopicsExitAndResumePopulated() throws {
+        try check(!HelpTopic.safeExit.title.isEmpty && !HelpTopic.safeExit.bodyText.isEmpty, "Expected HelpTopic.safeExit to be populated")
+        try check(!HelpTopic.resumeJob.title.isEmpty && !HelpTopic.resumeJob.bodyText.isEmpty, "Expected HelpTopic.resumeJob to be populated")
     }
 
     private static func makePatternCGImage(width: Int, height: Int, horizontalStripes: Bool) -> CGImage {

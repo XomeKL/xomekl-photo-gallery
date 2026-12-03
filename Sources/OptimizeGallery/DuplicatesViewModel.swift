@@ -19,6 +19,12 @@ final class DuplicatesViewModel: ObservableObject {
     private var scanTask: Task<Void, Never>?
     private var runID: UInt64 = 0
     private var loadingThumbnailIDs = Set<String>()
+    private weak var activityCoordinator: ActivityCoordinator?
+    private var scanJobID: UUID?
+
+    func attach(activityCoordinator: ActivityCoordinator) {
+        self.activityCoordinator = activityCoordinator
+    }
 
     var hasResults: Bool {
         !duplicateGroups.isEmpty || !similarGroups.isEmpty
@@ -57,7 +63,20 @@ final class DuplicatesViewModel: ObservableObject {
         statusMessage = nil
 
         let itemsSnapshot = libraryModel.items
+        let jobID = activityCoordinator?.register(kind: .duplicateScan, title: "Поиск дубликатов") { [weak self] in
+            await self?.cancelScanAndWait()
+        }
+        scanJobID = jobID
+
         let task = Task { [weak self] in
+            defer {
+                if let jobID {
+                    self?.activityCoordinator?.unregister(jobID)
+                    if self?.scanJobID == jobID {
+                        self?.scanJobID = nil
+                    }
+                }
+            }
             do {
                 let result = try await DuplicateFinder.findDuplicates(in: itemsSnapshot) { [weak self] step in
                     Task { @MainActor in
@@ -102,6 +121,12 @@ final class DuplicatesViewModel: ObservableObject {
         scanTask?.cancel()
         scanTask = nil
         isScanning = false
+    }
+
+    func cancelScanAndWait() async {
+        let task = scanTask
+        cancelScan()
+        await task?.value
     }
 
     func selectKeep(itemID: String, in groupID: String) {

@@ -64,9 +64,13 @@ public enum MediaLibraryIndexer {
     public static func index(
         root rootURL: URL,
         cacheDirectory: URL? = nil,
+        tracker: ActiveProcessTracker? = nil,
         onProgress: (@Sendable (LibraryIndexProgress) -> Void)? = nil
     ) async throws -> LibraryIndexResult {
         try Task.checkCancellation()
+        if tracker?.isCancelled == true {
+            throw CancellationError()
+        }
 
         let cacheURL = indexFileURL(for: rootURL, cacheDirectory: cacheDirectory)
         let existingItems = loadCachedIndex(for: rootURL, cacheDirectory: cacheDirectory)
@@ -88,6 +92,9 @@ public enum MediaLibraryIndexer {
 
         for (idx, media) in scan.items.enumerated() {
             try Task.checkCancellation()
+            if tracker?.isCancelled == true {
+                throw CancellationError()
+            }
 
             let id = itemID(for: media.url)
             let mtime = fileModificationDate(at: media.url)
@@ -103,7 +110,8 @@ public enum MediaLibraryIndexer {
                     id: id,
                     media: media,
                     modifiedAt: mtime,
-                    ffprobePath: ffprobePath
+                    ffprobePath: ffprobePath,
+                    tracker: tracker
                 )
                 result.append(built)
                 newlyIndexed += 1
@@ -211,7 +219,8 @@ public enum MediaLibraryIndexer {
         id: String,
         media: MediaItem,
         modifiedAt: Date,
-        ffprobePath: String?
+        ffprobePath: String?,
+        tracker: ActiveProcessTracker?
     ) async -> MediaLibraryItem {
         switch media.kind {
         case .photo:
@@ -231,7 +240,7 @@ public enum MediaLibraryIndexer {
                 gpsHorizontalAccuracy: meta.gpsHorizontalAccuracy
             )
         case .video:
-            let info = await MetadataExtractor.captureDateAndVideoInfo(for: media, ffprobePath: ffprobePath)
+            let info = await MetadataExtractor.captureDateAndVideoInfo(for: media, ffprobePath: ffprobePath, tracker: tracker)
             let pixelSize: PixelSize?
             if let w = info.videoInfo?.width, let h = info.videoInfo?.height, w > 0, h > 0 {
                 pixelSize = PixelSize(width: w, height: h)

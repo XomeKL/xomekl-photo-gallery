@@ -12,6 +12,7 @@ private struct PreparedMediaItem {
 }
 
 private struct ProcessedOutputRecord {
+    let srcPath: String
     let localURL: URL
     let relativePath: String
     let captureDate: Date
@@ -71,6 +72,12 @@ final class GalleryOptimizerViewModel: ObservableObject {
     @Published var validationError: String?
     @Published var isDropTargeted = false
     @Published var activeHelpTopic: HelpTopic?
+    @Published var pendingRecoveryJournal: JobJournal?
+    @Published var showRecoveryPrompt = false
+    @Published var pendingRecoverySettingsChanged = false
+
+    private let journalStore = JobJournalStore()
+    private var journalFlushCounter = 0
 
     private var cachedScan: FolderScanResult?
     private var currentTask: Task<Void, Never>?
@@ -78,6 +85,15 @@ final class GalleryOptimizerViewModel: ObservableObject {
     private var collisionContinuation: CheckedContinuation<ServerCollisionResolution, Never>?
     private var scanRunID: UInt64 = 0
     private var cachedSizeHistory: [String: CompressionStats] = [:]
+    private weak var activityCoordinator: ActivityCoordinator?
+    private var activeJobID: UUID?
+    private var activeRunID: UUID?
+    private var activeOutputRoot: URL?
+    private var activeServerRoot: URL?
+
+    func attach(activityCoordinator: ActivityCoordinator) {
+        self.activityCoordinator = activityCoordinator
+    }
 
     private static let byteFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -397,7 +413,59 @@ final class GalleryOptimizerViewModel: ObservableObject {
         }
     }
 
-    func startProcessing() {
+    func checkRecoverableJournal() {
+        guard !isProcessing, pendingRecoveryJournal == nil else { return }
+        guard let journal = journalStore.loadLatestRecoverable() else { return }
+        pendingRecoveryJournal = journal
+        pendingRecoverySettingsChanged = (journal.settingsHash != JobJournal.computeSettingsHash(settings))
+        showRecoveryPrompt = true
+    }
+
+    func continuePendingJob() {
+        guard let journal = pendingRecoveryJournal else { return }
+        showRecoveryPrompt = false
+        pendingRecoveryJournal = nil
+        pendingRecoverySettingsChanged = false
+
+        inputFolder = URL(fileURLWithPath: journal.inputRoot, isDirectory: true)
+        outputFolder = URL(fileURLWithPath: journal.outputRoot, isDirectory: true)
+        if let srv = journal.serverRoot, !srv.isEmpty {
+            settings.uploadToServerEnabled = true
+            settings.serverPath = srv
+        }
+        cachedScan = nil
+        startProcessing(resuming: journal)
+    }
+
+    func restartPendingJob() {
+        let journal = pendingRecoveryJournal
+        showRecoveryPrompt = false
+        pendingRecoveryJournal = nil
+        pendingRecoverySettingsChanged = false
+        if let journal {
+            journalStore.delete(jobID: journal.jobID)
+        }
+        if let journal, inputFolder == nil {
+            inputFolder = URL(fileURLWithPath: journal.inputRoot, isDirectory: true)
+            outputFolder = URL(fileURLWithPath: journal.outputRoot, isDirectory: true)
+        }
+        startProcessing()
+    }
+
+    func remindLaterPendingJob() {
+        showRecoveryPrompt = false
+    }
+
+    private func flushJournal(_ journal: inout JobJournal, force: Bool) {
+        journal.updatedAt = Date()
+        journalFlushCounter += 1
+        if force || journalFlushCounter >= 10 {
+            journalFlushCounter = 0
+            try? journalStore.save(journal)
+        }
+    }
+
+    func startProcessing(resuming resumeJournal: JobJournal? = nil) {
         guard !isProcessing else { return }
         refreshServerStatus()
         guard let inputURL = inputFolder, let outputURL = outputFolder, validationMessage == nil else {
@@ -426,8 +494,37 @@ final class GalleryOptimizerViewModel: ObservableObject {
         let tracker = ActiveProcessTracker()
         activeTracker = tracker
         let startTime = Date()
+        let runID = UUID()
+        activeRunID = runID
+        activeOutputRoot = outputURL
+        let trimmedServerPath = capturedSettings.serverPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeServerRoot = (capturedSettings.uploadToServerEnabled && !trimmedServerPath.isEmpty)
+            ? URL(fileURLWithPath: trimmedServerPath, isDirectory: true)
+            : nil
+        let cleanupPaths = [outputURL.path, activeServerRoot?.path, FileManager.default.temporaryDirectory.path].compactMap { $0 }
+        UserDefaults.standard.set(runID.uuidString, forKey: "og.lastActiveRunID")
+        UserDefaults.standard.set(cleanupPaths, forKey: "og.lastCleanupPaths")
+        let jobID = activityCoordinator?.register(kind: .processing, title: "Обработка медиа") { [weak self] in
+            await self?.cancelProcessingAndWait()
+        }
+        activeJobID = jobID
 
         currentTask = Task {
+            defer {
+                if let jobID {
+                    self.activityCoordinator?.unregister(jobID)
+                    if self.activeJobID == jobID {
+                        self.activeJobID = nil
+                    }
+                }
+                if self.activeRunID == runID {
+                    self.activeRunID = nil
+                    self.activeOutputRoot = nil
+                    self.activeServerRoot = nil
+                    UserDefaults.standard.removeObject(forKey: "og.lastActiveRunID")
+                    UserDefaults.standard.removeObject(forKey: "og.lastCleanupPaths")
+                }
+            }
             let scan: FolderScanResult
             if let existingScan {
                 scan = existingScan
@@ -470,6 +567,25 @@ final class GalleryOptimizerViewModel: ObservableObject {
             let allocator = OutputNameAllocator()
             let outputRootPath = outputURL.standardizedFileURL.path
 
+            let resumePlan: ResumePlan?
+            if let resumeJournal {
+                let currentItems: [(srcPath: String, srcSize: Int64, srcModified: Date)] = selectedItems.map { item in
+                    let mtime = (try? item.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+                    return (srcPath: item.url.standardizedFileURL.path, srcSize: item.fileSize, srcModified: mtime)
+                }
+                let plan = JobJournal.buildResumePlan(
+                    from: resumeJournal,
+                    currentItems: currentItems,
+                    settings: capturedSettings
+                )
+                for relPath in plan.prefilledDestRelativePaths {
+                    allocator.reserve(in: outputURL, relativePath: relPath)
+                }
+                resumePlan = plan
+            } else {
+                resumePlan = nil
+            }
+
             var preparedItems: [PreparedMediaItem] = []
             preparedItems.reserveCapacity(selectedItems.count)
 
@@ -485,6 +601,24 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     prepCancelled = true
                     break
                 }
+
+                let srcPath = item.url.standardizedFileURL.path
+                if let resumePlan,
+                   let existingEntry = resumePlan.entriesBySrcPath[srcPath],
+                   resumePlan.confirmedLocalDone.contains(srcPath) {
+                    let destURL = outputURL.appendingPathComponent(existingEntry.destRelativePath)
+                    preparedItems.append(
+                        PreparedMediaItem(
+                            item: item,
+                            destURL: destURL,
+                            relativePath: existingEntry.destRelativePath,
+                            captureDate: existingEntry.captureDate,
+                            videoInfo: nil
+                        )
+                    )
+                    continue
+                }
+
                 let meta = await MetadataExtractor.captureDateAndVideoInfo(
                     for: item,
                     ffprobePath: ffprobePath,
@@ -495,52 +629,61 @@ final class GalleryOptimizerViewModel: ObservableObject {
                 }
 
                 do {
-                    let (batchURL, existsOnDisk) = try MediaProcessor.allocateBatchDestination(
-                        for: item,
-                        captureDate: meta.date,
-                        outputRoot: outputURL,
-                        settings: capturedSettings,
-                        allocator: allocator
-                    )
+                    var finalDestURL: URL
+                    if let resumePlan, let existingEntry = resumePlan.entriesBySrcPath[srcPath] {
+                        finalDestURL = outputURL.appendingPathComponent(existingEntry.destRelativePath)
+                        try FileManager.default.createDirectory(
+                            at: finalDestURL.deletingLastPathComponent(),
+                            withIntermediateDirectories: true
+                        )
+                    } else {
+                        let (batchURL, existsOnDisk) = try MediaProcessor.allocateBatchDestination(
+                            for: item,
+                            captureDate: meta.date,
+                            outputRoot: outputURL,
+                            settings: capturedSettings,
+                            allocator: allocator
+                        )
 
-                    var finalDestURL = batchURL
-                    if existsOnDisk {
-                        let batchPath = batchURL.standardizedFileURL.path
-                        var relDisplay = batchURL.lastPathComponent
-                        if batchPath.hasPrefix(outputRootPath + "/") {
-                            relDisplay = String(batchPath.dropFirst(outputRootPath.count + 1))
-                        }
-
-                        let decision: ServerCollisionResolution
-                        if let policy = localAllPolicy {
-                            switch policy {
-                            case .skipAll: decision = .skip(applyToAll: true)
-                            case .renameAll: decision = .rename(applyToAll: true)
-                            case .overwriteAll: decision = .overwrite(applyToAll: true)
+                        finalDestURL = batchURL
+                        if existsOnDisk {
+                            let batchPath = batchURL.standardizedFileURL.path
+                            var relDisplay = batchURL.lastPathComponent
+                            if batchPath.hasPrefix(outputRootPath + "/") {
+                                relDisplay = String(batchPath.dropFirst(outputRootPath.count + 1))
                             }
-                        } else {
-                            self.currentFileName = relDisplay
-                            self.currentFileStatus = "Ожидание ответа…"
-                            decision = await self.askUserForCollision(
-                                fileName: relDisplay,
-                                existingURL: batchURL,
-                                newSize: nil,
-                                isServer: false
-                            )
-                        }
 
-                        switch decision {
-                        case .skip(let applyToAll):
-                            if applyToAll { localAllPolicy = .skipAll }
-                            skippedLocalCount += 1
-                            continue
-                        case .rename(let applyToAll):
-                            if applyToAll { localAllPolicy = .renameAll }
-                            finalDestURL = allocator.reserveUniqueOnDiskURL(for: batchURL)
-                        case .overwrite(let applyToAll):
-                            if applyToAll { localAllPolicy = .overwriteAll }
-                        case .cancel:
-                            prepCancelled = true
+                            let decision: ServerCollisionResolution
+                            if let policy = localAllPolicy {
+                                switch policy {
+                                case .skipAll: decision = .skip(applyToAll: true)
+                                case .renameAll: decision = .rename(applyToAll: true)
+                                case .overwriteAll: decision = .overwrite(applyToAll: true)
+                                }
+                            } else {
+                                self.currentFileName = relDisplay
+                                self.currentFileStatus = "Ожидание ответа…"
+                                decision = await self.askUserForCollision(
+                                    fileName: relDisplay,
+                                    existingURL: batchURL,
+                                    newSize: nil,
+                                    isServer: false
+                                )
+                            }
+
+                            switch decision {
+                            case .skip(let applyToAll):
+                                if applyToAll { localAllPolicy = .skipAll }
+                                skippedLocalCount += 1
+                                continue
+                            case .rename(let applyToAll):
+                                if applyToAll { localAllPolicy = .renameAll }
+                                finalDestURL = allocator.reserveUniqueOnDiskURL(for: batchURL)
+                            case .overwrite(let applyToAll):
+                                if applyToAll { localAllPolicy = .overwriteAll }
+                            case .cancel:
+                                prepCancelled = true
+                            }
                         }
                     }
 
@@ -568,6 +711,69 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
             self.totalFiles = preparedItems.count
 
+            var journalEntries: [JobEntry] = []
+            journalEntries.reserveCapacity(preparedItems.count)
+            var entryIndexBySrcPath: [String: Int] = [:]
+            entryIndexBySrcPath.reserveCapacity(preparedItems.count)
+
+            for (idx, prepared) in preparedItems.enumerated() {
+                let srcPath = prepared.item.url.standardizedFileURL.path
+                let mtime = (try? prepared.item.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+                entryIndexBySrcPath[srcPath] = idx
+
+                if let resumePlan,
+                   let existing = resumePlan.entriesBySrcPath[srcPath],
+                   resumePlan.confirmedLocalDone.contains(srcPath) {
+                    let uploadConfirmed = resumePlan.confirmedUploadDone.contains(srcPath)
+                    journalEntries.append(
+                        JobEntry(
+                            srcPath: srcPath,
+                            srcSize: prepared.item.fileSize,
+                            srcModified: mtime,
+                            destRelativePath: prepared.relativePath,
+                            destSize: existing.destSize,
+                            captureDate: prepared.captureDate,
+                            serverRelativePath: uploadConfirmed ? existing.serverRelativePath : nil,
+                            localStatus: .done,
+                            uploadStatus: uploadConfirmed ? .done : .pending,
+                            error: nil
+                        )
+                    )
+                } else {
+                    journalEntries.append(
+                        JobEntry(
+                            srcPath: srcPath,
+                            srcSize: prepared.item.fileSize,
+                            srcModified: mtime,
+                            destRelativePath: prepared.relativePath,
+                            destSize: nil,
+                            captureDate: prepared.captureDate,
+                            serverRelativePath: nil,
+                            localStatus: .pending,
+                            uploadStatus: .pending,
+                            error: nil
+                        )
+                    )
+                }
+            }
+
+            var journal = JobJournal(
+                jobID: resumeJournal?.jobID ?? runID,
+                inputRoot: inputURL.standardizedFileURL.path,
+                outputRoot: outputRootPath,
+                serverRoot: self.activeServerRoot?.standardizedFileURL.path,
+                settingsHash: JobJournal.computeSettingsHash(capturedSettings),
+                startedAt: resumeJournal?.startedAt ?? startTime,
+                updatedAt: Date(),
+                interruptedAt: nil,
+                completedAt: nil,
+                phase: .processingMedia,
+                currentEntryIndex: nil,
+                entries: journalEntries
+            )
+            self.journalFlushCounter = 0
+            self.flushJournal(&journal, force: true)
+
             var result = ProcessingResultSummary(
                 totalFiles: selectedItems.count,
                 failedFiles: prepFailedCount,
@@ -583,8 +789,39 @@ final class GalleryOptimizerViewModel: ObservableObject {
             var outputRecords: [ProcessedOutputRecord] = []
             outputRecords.reserveCapacity(preparedItems.count)
 
-            let photos = result.wasCancelled ? [] : preparedItems.filter { $0.item.kind == .photo }
-            let videos = result.wasCancelled ? [] : preparedItems.filter { $0.item.kind == .video }
+            var remainingPrepared: [PreparedMediaItem] = []
+            remainingPrepared.reserveCapacity(preparedItems.count)
+
+            if !result.wasCancelled {
+                for prepared in preparedItems {
+                    let srcPath = prepared.item.url.standardizedFileURL.path
+                    if let resumePlan,
+                       resumePlan.confirmedLocalDone.contains(srcPath),
+                       let existingEntry = resumePlan.entriesBySrcPath[srcPath] {
+                        let outSize = existingEntry.destSize ?? 0
+                        result.succeededFiles += 1
+                        result.bytesBefore += prepared.item.fileSize
+                        result.bytesAfter += outSize
+                        self.bytesBeforeSoFar = result.bytesBefore
+                        self.bytesAfterSoFar = result.bytesAfter
+                        self.processedFiles += 1
+                        outputRecords.append(
+                            ProcessedOutputRecord(
+                                srcPath: srcPath,
+                                localURL: prepared.destURL,
+                                relativePath: prepared.relativePath,
+                                captureDate: prepared.captureDate,
+                                fileSize: outSize
+                            )
+                        )
+                    } else {
+                        remainingPrepared.append(prepared)
+                    }
+                }
+            }
+
+            let photos = result.wasCancelled ? [] : remainingPrepared.filter { $0.item.kind == .photo }
+            let videos = result.wasCancelled ? [] : remainingPrepared.filter { $0.item.kind == .video }
 
             // Phase 1a: Photos concurrently
             let maxPhotoConcurrency = min(4, max(2, ProcessInfo.processInfo.activeProcessorCount / 2))
@@ -602,7 +839,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
                                 videoInfo: next.videoInfo,
                                 settings: capturedSettings,
                                 ffmpegPath: ffmpegPath,
-                                tracker: tracker
+                                tracker: tracker,
+                                runID: runID
                             )
                             return (next, .success(outcome))
                         } catch {
@@ -643,8 +881,17 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         result.bytesAfter += itemOutcome.outputSize
                         self.bytesBeforeSoFar = result.bytesBefore
                         self.bytesAfterSoFar = result.bytesAfter
+                        let srcPath = prepared.item.url.standardizedFileURL.path
+                        if let idx = entryIndexBySrcPath[srcPath] {
+                            journal.currentEntryIndex = idx
+                            journal.entries[idx].localStatus = .done
+                            journal.entries[idx].destSize = itemOutcome.outputSize
+                            journal.entries[idx].error = nil
+                            self.flushJournal(&journal, force: false)
+                        }
                         outputRecords.append(
                             ProcessedOutputRecord(
+                                srcPath: srcPath,
                                 localURL: prepared.destURL,
                                 relativePath: prepared.relativePath,
                                 captureDate: prepared.captureDate,
@@ -657,6 +904,12 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         } else {
                             result.failedFiles += 1
                             result.errors.append("\(prepared.item.url.lastPathComponent): \(error.localizedDescription)")
+                            let srcPath = prepared.item.url.standardizedFileURL.path
+                            if let idx = entryIndexBySrcPath[srcPath] {
+                                journal.entries[idx].localStatus = .failed
+                                journal.entries[idx].error = error.localizedDescription
+                                self.flushJournal(&journal, force: true)
+                            }
                         }
                     }
 
@@ -675,6 +928,10 @@ final class GalleryOptimizerViewModel: ObservableObject {
                 self.currentFileName = prepared.item.url.lastPathComponent
                 self.currentFileKind = .video
                 self.currentFileStatus = capturedSettings.preset == .noCompression ? "Копирование видео" : "Сжатие видео"
+                let videoSrcPath = prepared.item.url.standardizedFileURL.path
+                if let idx = entryIndexBySrcPath[videoSrcPath] {
+                    journal.currentEntryIndex = idx
+                }
 
                 do {
                     let itemOutcome = try await MediaProcessor.processPreparedItem(
@@ -685,6 +942,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         settings: capturedSettings,
                         ffmpegPath: ffmpegPath,
                         tracker: tracker,
+                        runID: runID,
                         onVideoProgress: { fraction in
                             Task { @MainActor in
                                 guard self.isProcessing, self.phase == .processingMedia else { return }
@@ -707,12 +965,19 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     self.bytesAfterSoFar = result.bytesAfter
                     outputRecords.append(
                         ProcessedOutputRecord(
+                            srcPath: videoSrcPath,
                             localURL: prepared.destURL,
                             relativePath: prepared.relativePath,
                             captureDate: prepared.captureDate,
                             fileSize: itemOutcome.outputSize
                         )
                     )
+                    if let idx = entryIndexBySrcPath[videoSrcPath] {
+                        journal.entries[idx].localStatus = .done
+                        journal.entries[idx].destSize = itemOutcome.outputSize
+                        journal.entries[idx].error = nil
+                        self.flushJournal(&journal, force: false)
+                    }
                 } catch {
                     if case MediaProcessorError.cancelled = error {
                         result.wasCancelled = true
@@ -720,6 +985,11 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     } else {
                         result.failedFiles += 1
                         result.errors.append("\(prepared.item.url.lastPathComponent): \(error.localizedDescription)")
+                        if let idx = entryIndexBySrcPath[videoSrcPath] {
+                            journal.entries[idx].localStatus = .failed
+                            journal.entries[idx].error = error.localizedDescription
+                            self.flushJournal(&journal, force: true)
+                        }
                     }
                 }
 
@@ -737,6 +1007,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
                 } catch {
                     result.failedUploadFiles = outputRecords.count
                     result.errors.append("Сервер: не удалось создать папку \(trimmedServer) (\(error.localizedDescription))")
+                    journal.interruptedAt = Date()
+                    self.flushJournal(&journal, force: true)
                     self.isProcessing = false
                     self.phase = .idle
                     self.currentFileName = ""
@@ -747,6 +1019,10 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     return
                 }
 
+                journal.phase = .uploadingToServer
+                journal.currentEntryIndex = nil
+                self.flushJournal(&journal, force: true)
+
                 self.phase = .uploadingToServer
                 self.uploadTotalFiles = outputRecords.count
                 self.uploadProcessedFiles = 0
@@ -754,6 +1030,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
                 self.uploadCopiedBytes = 0
                 self.uploadSpeedBytesPerSec = 0
 
+                let serverRootPath = serverRoot.standardizedFileURL.path
                 let uploadStartTime = Date()
                 var allPolicy: ServerCollisionAllPolicy?
                 switch capturedSettings.serverCollisionMode {
@@ -771,6 +1048,18 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     if tracker.isCancelled || Task.isCancelled {
                         result.wasCancelled = true
                         break
+                    }
+
+                    if let resumePlan, resumePlan.confirmedUploadDone.contains(record.srcPath) {
+                        result.uploadedFiles += 1
+                        result.uploadedBytes += record.fileSize
+                        self.uploadTotalBytes = max(0, self.uploadTotalBytes - record.fileSize)
+                        self.uploadProcessedFiles += 1
+                        continue
+                    }
+
+                    if let idx = entryIndexBySrcPath[record.srcPath] {
+                        journal.currentEntryIndex = idx
                     }
 
                     var targetURL = serverRoot.appendingPathComponent(record.relativePath)
@@ -801,6 +1090,10 @@ final class GalleryOptimizerViewModel: ObservableObject {
                             result.skippedUploadFiles += 1
                             self.uploadTotalBytes = max(0, self.uploadTotalBytes - record.fileSize)
                             self.uploadProcessedFiles += 1
+                            if let idx = entryIndexBySrcPath[record.srcPath] {
+                                journal.entries[idx].uploadStatus = .skipped
+                                self.flushJournal(&journal, force: false)
+                            }
                             continue
                         case .rename(let applyToAll):
                             if applyToAll { allPolicy = .renameAll }
@@ -826,6 +1119,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
                             captureDate: record.captureDate,
                             overwriteExisting: shouldOverwrite,
                             tracker: tracker,
+                            runID: runID,
                             onBytesDelta: { delta in
                                 Task { @MainActor in
                                     guard self.isProcessing, self.phase == .uploadingToServer else { return }
@@ -837,6 +1131,19 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         )
                         result.uploadedFiles += 1
                         result.uploadedBytes += record.fileSize
+                        if let idx = entryIndexBySrcPath[record.srcPath] {
+                            let targetStdPath = targetURL.standardizedFileURL.path
+                            let serverRel: String
+                            if targetStdPath.hasPrefix(serverRootPath + "/") {
+                                serverRel = String(targetStdPath.dropFirst(serverRootPath.count + 1))
+                            } else {
+                                serverRel = record.relativePath
+                            }
+                            journal.entries[idx].serverRelativePath = serverRel
+                            journal.entries[idx].uploadStatus = .done
+                            journal.entries[idx].error = nil
+                            self.flushJournal(&journal, force: false)
+                        }
                     } catch {
                         if case MediaProcessorError.cancelled = error {
                             result.wasCancelled = true
@@ -844,11 +1151,26 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         } else {
                             result.failedUploadFiles += 1
                             result.errors.append("Сервер (\(record.relativePath)): \(error.localizedDescription)")
+                            if let idx = entryIndexBySrcPath[record.srcPath] {
+                                journal.entries[idx].uploadStatus = .failed
+                                journal.entries[idx].error = error.localizedDescription
+                                self.flushJournal(&journal, force: true)
+                            }
                         }
                     }
 
                     self.uploadProcessedFiles += 1
                 }
+            }
+
+            if result.wasCancelled {
+                journal.interruptedAt = Date()
+                self.flushJournal(&journal, force: true)
+            } else {
+                journal.completedAt = Date()
+                journal.currentEntryIndex = nil
+                self.flushJournal(&journal, force: true)
+                self.journalStore.pruneKeepingLatest(5)
             }
 
             result.elapsedSeconds = Date().timeIntervalSince(startTime)
@@ -902,6 +1224,36 @@ final class GalleryOptimizerViewModel: ObservableObject {
         }
         activeTracker?.cancelAll()
         currentTask?.cancel()
+    }
+
+    func cancelProcessingAndWait() async {
+        let task = currentTask
+        let tracker = activeTracker
+        let runID = activeRunID
+        let outRoot = activeOutputRoot
+        let srvRoot = activeServerRoot
+
+        cancelProcessing()
+
+        await withTaskGroup(of: Void.self) { group in
+            if let tracker {
+                group.addTask {
+                    _ = await tracker.waitForAllToExit(timeout: 5)
+                }
+            }
+            if let task {
+                group.addTask {
+                    await task.value
+                }
+            }
+        }
+
+        if let runID {
+            let dirs = [outRoot, srvRoot, FileManager.default.temporaryDirectory].compactMap { $0 }
+            await Task.detached(priority: .utility) {
+                _ = TempArtifactCleaner.clean(runID: runID, in: dirs)
+            }.value
+        }
     }
 
     func openOutputInFinder() {

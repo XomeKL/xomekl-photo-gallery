@@ -54,6 +54,15 @@ final class MediaLibraryModel: ObservableObject {
     private var aiTask: Task<Void, Never>?
     private var indexRunID: UInt64 = 0
     private var aiRunID: UInt64 = 0
+    private weak var activityCoordinator: ActivityCoordinator?
+    private var indexingJobID: UUID?
+    private var aiJobID: UUID?
+    private var indexingTracker: ActiveProcessTracker?
+    private var aiTracker: ActiveProcessTracker?
+
+    func attach(activityCoordinator: ActivityCoordinator) {
+        self.activityCoordinator = activityCoordinator
+    }
 
     func index(root: URL) async {
         cancelIndexing()
@@ -65,9 +74,25 @@ final class MediaLibraryModel: ObservableObject {
         progress = nil
         error = nil
 
+        let tracker = ActiveProcessTracker()
+        indexingTracker = tracker
+        let jobID = activityCoordinator?.register(kind: .indexing, title: "Индексация галереи") { [weak self] in
+            await self?.cancelIndexingAndWait()
+        }
+        indexingJobID = jobID
+
         let task = Task { [weak self] in
+            defer {
+                if let jobID {
+                    self?.activityCoordinator?.unregister(jobID)
+                    if self?.indexingJobID == jobID {
+                        self?.indexingJobID = nil
+                        self?.indexingTracker = nil
+                    }
+                }
+            }
             do {
-                let result = try await MediaLibraryIndexer.index(root: root) { [weak self] step in
+                let result = try await MediaLibraryIndexer.index(root: root, tracker: tracker) { [weak self] step in
                     Task { @MainActor in
                         guard let model = self, model.indexRunID == currentRunID else { return }
                         model.progress = step
@@ -99,16 +124,54 @@ final class MediaLibraryModel: ObservableObject {
 
     func cancelIndexing() {
         indexRunID &+= 1
+        indexingTracker?.cancelAll()
         indexingTask?.cancel()
         indexingTask = nil
         isIndexing = false
     }
 
+    func cancelIndexingAndWait() async {
+        let task = indexingTask
+        let tracker = indexingTracker
+        cancelIndexing()
+        await withTaskGroup(of: Void.self) { group in
+            if let tracker {
+                group.addTask {
+                    _ = await tracker.waitForAllToExit(timeout: 5)
+                }
+            }
+            if let task {
+                group.addTask {
+                    await task.value
+                }
+            }
+        }
+    }
+
     func cancelAI() {
         aiRunID &+= 1
+        aiTracker?.cancelAll()
         aiTask?.cancel()
         aiTask = nil
         isAnalyzingAI = false
+    }
+
+    func cancelAIAndWait() async {
+        let task = aiTask
+        let tracker = aiTracker
+        cancelAI()
+        await withTaskGroup(of: Void.self) { group in
+            if let tracker {
+                group.addTask {
+                    _ = await tracker.waitForAllToExit(timeout: 5)
+                }
+            }
+            if let task {
+                group.addTask {
+                    await task.value
+                }
+            }
+        }
     }
 
     func filter(
@@ -155,9 +218,25 @@ final class MediaLibraryModel: ObservableObject {
         isAnalyzingAI = true
         aiProgress = nil
 
+        let tracker = ActiveProcessTracker()
+        aiTracker = tracker
+        let jobID = activityCoordinator?.register(kind: .aiAnalysis, title: "AI-анализ галереи") { [weak self] in
+            await self?.cancelAIAndWait()
+        }
+        aiJobID = jobID
+
         let task = Task { [weak self] in
+            defer {
+                if let jobID {
+                    self?.activityCoordinator?.unregister(jobID)
+                    if self?.aiJobID == jobID {
+                        self?.aiJobID = nil
+                        self?.aiTracker = nil
+                    }
+                }
+            }
             do {
-                let annotationsByID = try await AIAnalyzer.analyzeBatch(items: pending) { [weak self] step in
+                let annotationsByID = try await AIAnalyzer.analyzeBatch(items: pending, tracker: tracker) { [weak self] step in
                     Task { @MainActor in
                         guard let model = self, model.aiRunID == currentRunID else { return }
                         model.aiProgress = step

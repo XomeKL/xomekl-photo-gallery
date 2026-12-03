@@ -79,7 +79,11 @@ public enum AIAnalyzer {
         return analyze(cgImage: cgImage)
     }
 
-    public static func analyze(videoAt url: URL, ffmpegPath: String?) async -> AIAnnotations {
+    public static func analyze(
+        videoAt url: URL,
+        ffmpegPath: String?,
+        tracker: ActiveProcessTracker? = nil
+    ) async -> AIAnnotations {
         guard let ffmpegPath else {
             return AIAnnotations(featurePrint: nil, sceneLabels: nil, textLength: 0)
         }
@@ -87,7 +91,7 @@ public enum AIAnalyzer {
             .appendingPathComponent("ai-frame-\(UUID().uuidString).jpg")
         defer { try? FileManager.default.removeItem(at: tempFrame) }
 
-        let extracted = await extractVideoFrame(from: url, to: tempFrame, ffmpegPath: ffmpegPath)
+        let extracted = await extractVideoFrame(from: url, to: tempFrame, ffmpegPath: ffmpegPath, tracker: tracker)
         guard extracted else {
             return AIAnnotations(featurePrint: nil, sceneLabels: nil, textLength: 0)
         }
@@ -149,9 +153,13 @@ public enum AIAnalyzer {
     public static func analyzeBatch(
         items: [MediaLibraryItem],
         ffmpegPath: String? = MediaProcessor.findExecutable(named: "ffmpeg"),
+        tracker: ActiveProcessTracker? = nil,
         onProgress: (@Sendable (AIProgress) -> Void)? = nil
     ) async throws -> [String: AIAnnotations] {
         try Task.checkCancellation()
+        if tracker?.isCancelled == true {
+            throw CancellationError()
+        }
         guard !items.isEmpty else { return [:] }
 
         var results: [String: AIAnnotations] = [:]
@@ -167,13 +175,13 @@ public enum AIAnalyzer {
                 let item = items[nextIndex]
                 nextIndex += 1
                 group.addTask {
-                    guard !Task.isCancelled else { return nil }
+                    guard !Task.isCancelled, tracker?.isCancelled != true else { return nil }
                     let annotations: AIAnnotations
                     switch item.kind {
                     case .photo:
                         annotations = await analyze(imageAt: item.url)
                     case .video:
-                        annotations = await analyze(videoAt: item.url, ffmpegPath: ffmpegPath)
+                        annotations = await analyze(videoAt: item.url, ffmpegPath: ffmpegPath, tracker: tracker)
                     }
                     return (item.id, item.url.lastPathComponent, annotations)
                 }
@@ -184,7 +192,7 @@ public enum AIAnalyzer {
             }
 
             while let entry = await group.next() {
-                if Task.isCancelled { break }
+                if Task.isCancelled || tracker?.isCancelled == true { break }
                 completed += 1
                 if let (id, name, annotations) = entry {
                     results[id] = annotations
@@ -339,19 +347,28 @@ public enum AIAnalyzer {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
     }
 
-    private static func extractVideoFrame(from sourceURL: URL, to destURL: URL, ffmpegPath: String) async -> Bool {
-        if await runFFmpegFrameExtract(from: sourceURL, to: destURL, seekSeconds: "1", ffmpegPath: ffmpegPath) {
+    private static func extractVideoFrame(
+        from sourceURL: URL,
+        to destURL: URL,
+        ffmpegPath: String,
+        tracker: ActiveProcessTracker?
+    ) async -> Bool {
+        if await runFFmpegFrameExtract(from: sourceURL, to: destURL, seekSeconds: "1", ffmpegPath: ffmpegPath, tracker: tracker) {
             return true
         }
-        return await runFFmpegFrameExtract(from: sourceURL, to: destURL, seekSeconds: "0", ffmpegPath: ffmpegPath)
+        return await runFFmpegFrameExtract(from: sourceURL, to: destURL, seekSeconds: "0", ffmpegPath: ffmpegPath, tracker: tracker)
     }
 
     private static func runFFmpegFrameExtract(
         from sourceURL: URL,
         to destURL: URL,
         seekSeconds: String,
-        ffmpegPath: String
+        ffmpegPath: String,
+        tracker: ActiveProcessTracker?
     ) async -> Bool {
+        if Task.isCancelled || tracker?.isCancelled == true {
+            return false
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: ffmpegPath)
         process.arguments = [
@@ -368,8 +385,11 @@ public enum AIAnalyzer {
 
         do {
             try process.run()
+            tracker?.register(process)
+            defer { tracker?.unregister(process) }
+
             while process.isRunning {
-                if Task.isCancelled {
+                if Task.isCancelled || tracker?.isCancelled == true {
                     process.terminate()
                     process.waitUntilExit()
                     return false

@@ -69,7 +69,8 @@ public enum SlideshowExporter {
         to outputURL: URL,
         secondsPerPhoto: Double = 3.0,
         resolution: PixelSize = PixelSize(width: 1280, height: 720),
-        ffmpegPath: String? = MediaProcessor.findExecutable(named: "ffmpeg")
+        ffmpegPath: String? = MediaProcessor.findExecutable(named: "ffmpeg"),
+        tracker: ActiveProcessTracker? = nil
     ) async throws -> SlideshowResult {
         guard let ffmpegPath else {
             throw SlideshowExportError.ffmpegNotFound
@@ -151,9 +152,16 @@ public enum SlideshowExporter {
             stderrPipe.fileHandleForReading.readabilityHandler = nil
         }
 
+        if tracker?.isCancelled == true || Task.isCancelled {
+            throw CancellationError()
+        }
+
         try process.run()
+        tracker?.register(process)
+        defer { tracker?.unregister(process) }
+
         while process.isRunning {
-            if Task.isCancelled {
+            if Task.isCancelled || tracker?.isCancelled == true {
                 process.terminate()
                 process.waitUntilExit()
                 try? FileManager.default.removeItem(at: outputURL)

@@ -347,6 +347,24 @@ public final class OutputNameAllocator {
 
     public init() {}
 
+    /// Pre-registers an already allocated URL so subsequent batch allocations avoid colliding with it.
+    public func reserve(url: URL) {
+        usedPaths.insert(url.path)
+        usedPaths.insert(url.standardizedFileURL.path)
+    }
+
+    /// Pre-registers an already allocated relative path under `outputRoot` (e.g. when resuming a job).
+    public func reserve(in outputRoot: URL, relativePath: String) {
+        guard !relativePath.isEmpty else { return }
+        let parts = relativePath.split(separator: "/").map(String.init)
+        var url = outputRoot
+        for (idx, part) in parts.enumerated() {
+            let isDir = idx < parts.count - 1
+            url = url.appendingPathComponent(part, isDirectory: isDir)
+        }
+        reserve(url: url)
+    }
+
     /// Allocates a unique URL within the current batch (`usedPaths` only) and reports whether it already exists on disk.
     public func allocateBatchURL(
         in outputRoot: URL,

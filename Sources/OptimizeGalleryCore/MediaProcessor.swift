@@ -27,8 +27,15 @@ public enum MediaProcessorError: LocalizedError {
 }
 
 public final class ActiveProcessTracker: @unchecked Sendable {
+    private struct TrackedProcess {
+        let id: UUID
+        let process: Process
+        let pid: Int32
+    }
+
     private let lock = NSLock()
-    private var processes: [ObjectIdentifier: Process] = [:]
+    private var processes: [UUID: TrackedProcess] = [:]
+    private var idsByProcess: [ObjectIdentifier: UUID] = [:]
     private var cancelled = false
 
     public init() {}
@@ -40,22 +47,44 @@ public final class ActiveProcessTracker: @unchecked Sendable {
         return val
     }
 
-    public func register(_ process: Process) {
+    public var activeCount: Int {
+        lock.lock()
+        let count = processes.count
+        lock.unlock()
+        return count
+    }
+
+    @discardableResult
+    public func register(_ process: Process) -> UUID {
+        let id = UUID()
+        let pid = process.processIdentifier
         lock.lock()
         let shouldTerminate = cancelled
         if !shouldTerminate {
-            processes[ObjectIdentifier(process)] = process
+            processes[id] = TrackedProcess(id: id, process: process, pid: pid)
+            idsByProcess[ObjectIdentifier(process)] = id
         }
         lock.unlock()
 
         if shouldTerminate && process.isRunning {
             process.terminate()
         }
+        return id
+    }
+
+    public func unregister(_ id: UUID) {
+        lock.lock()
+        if let entry = processes.removeValue(forKey: id) {
+            idsByProcess.removeValue(forKey: ObjectIdentifier(entry.process))
+        }
+        lock.unlock()
     }
 
     public func unregister(_ process: Process) {
         lock.lock()
-        processes.removeValue(forKey: ObjectIdentifier(process))
+        if let id = idsByProcess.removeValue(forKey: ObjectIdentifier(process)) {
+            processes.removeValue(forKey: id)
+        }
         lock.unlock()
     }
 
@@ -63,12 +92,39 @@ public final class ActiveProcessTracker: @unchecked Sendable {
         lock.lock()
         cancelled = true
         let running = Array(processes.values)
-        processes.removeAll()
         lock.unlock()
 
-        for process in running where process.isRunning {
-            process.terminate()
+        for entry in running where entry.process.isRunning {
+            entry.process.terminate()
         }
+    }
+
+    public func forceKillAll() {
+        lock.lock()
+        let running = Array(processes.values)
+        lock.unlock()
+
+        for entry in running where entry.process.isRunning && entry.pid > 0 {
+            Darwin.kill(entry.pid, SIGKILL)
+        }
+    }
+
+    public func waitForAllToExit(timeout: TimeInterval) async -> Bool {
+        if activeCount == 0 {
+            return true
+        }
+        let deadline = Date().addingTimeInterval(max(0, timeout))
+        while Date() < deadline {
+            if activeCount == 0 {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        if activeCount == 0 {
+            return true
+        }
+        forceKillAll()
+        return activeCount == 0
     }
 }
 
@@ -266,6 +322,7 @@ public final class MediaProcessor {
         settings: ProcessingSettings,
         ffmpegPath: String?,
         tracker: ActiveProcessTracker,
+        runID: UUID? = nil,
         onVideoProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> ProcessingItemOutcome {
         if tracker.isCancelled {
@@ -286,7 +343,8 @@ public final class MediaProcessor {
             let outcome = try processPhoto(
                 item: item,
                 destURL: destURL,
-                settings: settings
+                settings: settings,
+                runID: runID
             )
             applyFileDates(captureDate, to: destURL)
             return outcome
@@ -303,6 +361,7 @@ public final class MediaProcessor {
                 settings: settings,
                 ffmpegPath: ffmpegPath,
                 tracker: tracker,
+                runID: runID,
                 onProgress: onVideoProgress
             )
             applyFileDates(captureDate, to: destURL)
@@ -313,7 +372,8 @@ public final class MediaProcessor {
     private static func processPhoto(
         item: MediaItem,
         destURL: URL,
-        settings: ProcessingSettings
+        settings: ProcessingSettings,
+        runID: UUID? = nil
     ) throws -> ProcessingItemOutcome {
         guard let source = CGImageSourceCreateWithURL(item.url as CFURL, nil) else {
             throw MediaProcessorError.imageLoadFailed(item.url.lastPathComponent)
@@ -343,9 +403,10 @@ public final class MediaProcessor {
             cgImage = flattenAlphaOnWhite(cgImage)
         }
 
+        let tempFileName = runID.map { "\(UUID().uuidString).\($0.uuidString).\(settings.photoFormat.fileExtension)" }
+            ?? "\(UUID().uuidString).\(settings.photoFormat.fileExtension)"
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(settings.photoFormat.fileExtension)
+            .appendingPathComponent(tempFileName)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         guard let destination = CGImageDestinationCreateWithURL(
@@ -444,11 +505,13 @@ public final class MediaProcessor {
         settings: ProcessingSettings,
         ffmpegPath: String,
         tracker: ActiveProcessTracker,
+        runID: UUID? = nil,
         onProgress: (@Sendable (Double) -> Void)?
     ) async throws -> ProcessingItemOutcome {
+        let tempFileName = runID.map { "\(UUID().uuidString).\($0.uuidString).mp4" }
+            ?? "\(UUID().uuidString).mp4"
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension("mp4")
+            .appendingPathComponent(tempFileName)
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let maxRes = settings.videoMaxResolution.rawValue
@@ -722,13 +785,20 @@ public final class MediaProcessor {
         captureDate: Date,
         overwriteExisting: Bool,
         tracker: ActiveProcessTracker,
+        runID: UUID? = nil,
         onBytesDelta: @Sendable (Int64) -> Void
     ) async throws {
         let fm = FileManager.default
         let destDir = destURL.deletingLastPathComponent()
         try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
 
-        let tempURL = destDir.appendingPathComponent(".\(destURL.lastPathComponent).ogpart.\(UUID().uuidString)")
+        let tempFileName: String
+        if let runID {
+            tempFileName = ".\(destURL.lastPathComponent).ogpart.\(runID.uuidString).\(UUID().uuidString)"
+        } else {
+            tempFileName = ".\(destURL.lastPathComponent).ogpart.\(UUID().uuidString)"
+        }
+        let tempURL = destDir.appendingPathComponent(tempFileName)
         defer { try? fm.removeItem(at: tempURL) }
 
         let inputHandle = try FileHandle(forReadingFrom: sourceURL)

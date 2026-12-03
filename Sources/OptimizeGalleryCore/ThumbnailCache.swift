@@ -56,11 +56,11 @@ public actor ThumbnailCache {
         Self.thumbnailURL(for: mediaURL, in: cacheDirectory)
     }
 
-    public func thumbnail(for item: MediaLibraryItem) async -> URL? {
+    public func thumbnail(for item: MediaLibraryItem, tracker: ActiveProcessTracker? = nil) async -> URL? {
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
         let dest = thumbnailURL(for: item.url)
 
-        let ok = await Self.ensureThumbnail(for: item, in: cacheDirectory, ffmpegPath: ffmpegPath)
+        let ok = await Self.ensureThumbnail(for: item, in: cacheDirectory, ffmpegPath: ffmpegPath, tracker: tracker)
         guard ok else { return nil }
 
         touchFile(at: dest)
@@ -68,7 +68,7 @@ public actor ThumbnailCache {
         return dest
     }
 
-    public func preheat(items: [MediaLibraryItem]) -> AsyncStream<ThumbnailProgress> {
+    public func preheat(items: [MediaLibraryItem], tracker: ActiveProcessTracker? = nil) -> AsyncStream<ThumbnailProgress> {
         let cacheDir = cacheDirectory
         let ffmpeg = ffmpegPath
         let limitBytes = maxBytes
@@ -86,8 +86,8 @@ public actor ThumbnailCache {
                         let item = items[index]
                         index += 1
                         group.addTask {
-                            guard !Task.isCancelled else { return nil }
-                            let ok = await Self.ensureThumbnail(for: item, in: cacheDir, ffmpegPath: ffmpeg)
+                            guard !Task.isCancelled, tracker?.isCancelled != true else { return nil }
+                            let ok = await Self.ensureThumbnail(for: item, in: cacheDir, ffmpegPath: ffmpeg, tracker: tracker)
                             return (item.url, ok)
                         }
                     }
@@ -125,7 +125,8 @@ public actor ThumbnailCache {
     private static func ensureThumbnail(
         for item: MediaLibraryItem,
         in directory: URL,
-        ffmpegPath: String?
+        ffmpegPath: String?,
+        tracker: ActiveProcessTracker?
     ) async -> Bool {
         let dest = thumbnailURL(for: item.url, in: directory)
         if FileManager.default.fileExists(atPath: dest.path) {
@@ -139,7 +140,8 @@ public actor ThumbnailCache {
             from: item.url,
             kind: item.kind,
             to: dest,
-            ffmpegPath: ffmpegPath
+            ffmpegPath: ffmpegPath,
+            tracker: tracker
         )
     }
 
@@ -195,14 +197,15 @@ public actor ThumbnailCache {
         from sourceURL: URL,
         kind: MediaKind,
         to destinationURL: URL,
-        ffmpegPath: String?
+        ffmpegPath: String?,
+        tracker: ActiveProcessTracker?
     ) async -> Bool {
         switch kind {
         case .photo:
             return generatePhotoThumbnail(from: sourceURL, to: destinationURL)
         case .video:
             guard let ffmpegPath else { return false }
-            return await generateVideoThumbnail(from: sourceURL, to: destinationURL, ffmpegPath: ffmpegPath)
+            return await generateVideoThumbnail(from: sourceURL, to: destinationURL, ffmpegPath: ffmpegPath, tracker: tracker)
         }
     }
 
@@ -255,15 +258,16 @@ public actor ThumbnailCache {
     private static func generateVideoThumbnail(
         from sourceURL: URL,
         to destinationURL: URL,
-        ffmpegPath: String
+        ffmpegPath: String,
+        tracker: ActiveProcessTracker?
     ) async -> Bool {
         let tmpURL = destinationURL.deletingLastPathComponent()
             .appendingPathComponent(".\(destinationURL.lastPathComponent).\(UUID().uuidString).tmp.jpg")
 
-        if await runFFmpegThumbnail(from: sourceURL, to: tmpURL, seekSeconds: "1", ffmpegPath: ffmpegPath) {
+        if await runFFmpegThumbnail(from: sourceURL, to: tmpURL, seekSeconds: "1", ffmpegPath: ffmpegPath, tracker: tracker) {
             return moveTempThumbnail(tmpURL, to: destinationURL)
         }
-        if await runFFmpegThumbnail(from: sourceURL, to: tmpURL, seekSeconds: "0", ffmpegPath: ffmpegPath) {
+        if await runFFmpegThumbnail(from: sourceURL, to: tmpURL, seekSeconds: "0", ffmpegPath: ffmpegPath, tracker: tracker) {
             return moveTempThumbnail(tmpURL, to: destinationURL)
         }
         try? FileManager.default.removeItem(at: tmpURL)
@@ -288,8 +292,12 @@ public actor ThumbnailCache {
         from sourceURL: URL,
         to tmpURL: URL,
         seekSeconds: String,
-        ffmpegPath: String
+        ffmpegPath: String,
+        tracker: ActiveProcessTracker?
     ) async -> Bool {
+        if Task.isCancelled || tracker?.isCancelled == true {
+            return false
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: ffmpegPath)
         process.arguments = [
@@ -307,8 +315,11 @@ public actor ThumbnailCache {
 
         do {
             try process.run()
+            tracker?.register(process)
+            defer { tracker?.unregister(process) }
+
             while process.isRunning {
-                if Task.isCancelled {
+                if Task.isCancelled || tracker?.isCancelled == true {
                     process.terminate()
                     return false
                 }

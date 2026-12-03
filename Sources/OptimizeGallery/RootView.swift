@@ -12,6 +12,8 @@ struct RootView: View {
     @ObservedObject var comparisonVM: ComparisonPreviewViewModel
     @ObservedObject var faceBlurVM: FaceBlurViewModel
     @ObservedObject var exportToolsVM: ExportToolsViewModel
+    let activityCoordinator: ActivityCoordinator
+    @State private var didCheckRecovery = false
 
     var body: some View {
         NavigationSplitView {
@@ -52,6 +54,52 @@ struct RootView: View {
             .padding(DesignTokens.Space.md)
             .frame(width: 380)
         }
+        .onAppear {
+            optimizerVM.attach(activityCoordinator: activityCoordinator)
+            libraryModel.attach(activityCoordinator: activityCoordinator)
+            duplicatesVM.attach(activityCoordinator: activityCoordinator)
+            faceBlurVM.attach(activityCoordinator: activityCoordinator)
+            exportToolsVM.attach(activityCoordinator: activityCoordinator)
+            if !didCheckRecovery {
+                didCheckRecovery = true
+                optimizerVM.checkRecoverableJournal()
+            }
+        }
+        .alert(
+            "Незавершённая обработка",
+            isPresented: $optimizerVM.showRecoveryPrompt,
+            presenting: optimizerVM.pendingRecoveryJournal
+        ) { _ in
+            Button("Продолжить") {
+                optimizerVM.continuePendingJob()
+            }
+            Button("Начать заново", role: .destructive) {
+                optimizerVM.restartPendingJob()
+            }
+            Button("Напомнить позже", role: .cancel) {
+                optimizerVM.remindLaterPendingJob()
+            }
+        } message: { journal in
+            Text(recoveryAlertMessage(for: journal))
+        }
+    }
+
+    private func recoveryAlertMessage(for journal: JobJournal) -> String {
+        let folderName = URL(fileURLWithPath: journal.inputRoot).lastPathComponent
+        let totalCount = journal.entries.count
+        let localDone = journal.entries.filter { $0.localStatus == .done }.count
+        let uploadDone = journal.entries.filter { $0.uploadStatus == .done }.count
+        var lines = [
+            "Папка: \(folderName)",
+            "Обработано локально: \(localDone) из \(totalCount)"
+        ]
+        if journal.serverRoot != nil {
+            lines.append("Загружено на сервер: \(uploadDone) из \(totalCount)")
+        }
+        if optimizerVM.pendingRecoverySettingsChanged {
+            lines.append("Внимание: текущие настройки отличаются от сохранённых в задаче.")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private var sidebarSelection: Binding<AppSection?> {
@@ -199,7 +247,8 @@ struct RootView: View {
         toolsHubVM: ToolsHubViewModel(),
         comparisonVM: ComparisonPreviewViewModel(),
         faceBlurVM: FaceBlurViewModel(),
-        exportToolsVM: ExportToolsViewModel()
+        exportToolsVM: ExportToolsViewModel(),
+        activityCoordinator: ActivityCoordinator()
     )
     .frame(width: 960, height: 680)
 }
