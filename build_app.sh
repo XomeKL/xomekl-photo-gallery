@@ -3,8 +3,8 @@ set -euo pipefail
 
 APP_NAME="OptimizeGallery"
 APP_DISPLAY_NAME="Optimize Gallery"
-APP_VERSION="${APP_VERSION:-1.9}"
-APP_BUILD="${APP_BUILD:-15}"
+APP_VERSION="${APP_VERSION:-2.0}"
+APP_BUILD="${APP_BUILD:-16}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRATCH_DIR="${SCRIPT_DIR}/.build"

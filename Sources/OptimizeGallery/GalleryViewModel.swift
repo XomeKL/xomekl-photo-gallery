@@ -1,0 +1,101 @@
+import AppKit
+import Foundation
+import MapKit
+import OptimizeGalleryCore
+import SwiftUI
+
+enum GalleryDisplayMode: String, CaseIterable, Identifiable {
+    case grid = "Сетка"
+    case map = "Карта"
+
+    var id: String { rawValue }
+}
+
+@MainActor
+final class GalleryViewModel: ObservableObject {
+    @Published var viewMode: GalleryDisplayMode = .grid
+    @Published var kindFilter: MediaKind? = nil
+    @Published var categoryFilter: MediaCategory? = nil
+    @Published var onlyWithGPS: Bool = false
+    @Published var onlyWithDuplicates: Bool = false
+    @Published var useDateRange: Bool = false
+    @Published var dateFrom: Date = Calendar.current.date(byAdding: .year, value: -1, to: Date()) ?? Date()
+    @Published var dateTo: Date = Date()
+    @Published var searchText: String = ""
+
+    @Published var selectedIDs: Set<String> = []
+    @Published var selectedCluster: GeoCluster?
+    @Published var inspectedItem: MediaLibraryItem?
+    @Published var activeHelpTopic: HelpTopic?
+    @Published var mapPosition: MapCameraPosition = .automatic
+    @Published private(set) var thumbnails: [String: NSImage] = [:]
+
+    private let thumbnailCache = ThumbnailCache()
+    private var loadingIDs = Set<String>()
+
+    var currentFilter: LibraryFilter {
+        LibraryFilter(
+            kind: kindFilter,
+            dateFrom: useDateRange ? dateFrom : nil,
+            dateTo: useDateRange ? dateTo : nil,
+            onlyWithGPS: onlyWithGPS,
+            onlyWithDuplicates: onlyWithDuplicates,
+            category: categoryFilter,
+            searchText: searchText
+        )
+    }
+
+    func filteredItems(
+        from items: [MediaLibraryItem],
+        duplicateItemIDs: Set<String>
+    ) -> [MediaLibraryItem] {
+        MediaLibraryIndexer.filter(items, with: currentFilter, duplicateItemIDs: duplicateItemIDs)
+    }
+
+    func geoClusters(from items: [MediaLibraryItem]) -> [GeoCluster] {
+        MediaLibraryIndexer.clusterByLocation(items)
+    }
+
+    func toggleSelection(for id: String) {
+        if selectedIDs.contains(id) {
+            selectedIDs.remove(id)
+        } else {
+            selectedIDs.insert(id)
+        }
+    }
+
+    func selectAll(_ items: [MediaLibraryItem]) {
+        selectedIDs = Set(items.map(\.id))
+    }
+
+    func deselectAll() {
+        selectedIDs.removeAll()
+    }
+
+    func resetFilters() {
+        kindFilter = nil
+        categoryFilter = nil
+        onlyWithGPS = false
+        onlyWithDuplicates = false
+        useDateRange = false
+        searchText = ""
+    }
+
+    func loadThumbnailIfNeeded(for item: MediaLibraryItem) {
+        guard thumbnails[item.id] == nil, !loadingIDs.contains(item.id) else { return }
+        loadingIDs.insert(item.id)
+
+        let cache = thumbnailCache
+        Task { [weak self] in
+            let url = await cache.thumbnail(for: item)
+            let img = url.flatMap { NSImage(contentsOf: $0) }
+            await MainActor.run {
+                guard let vm = self else { return }
+                vm.loadingIDs.remove(item.id)
+                if let img {
+                    vm.thumbnails[item.id] = img
+                }
+            }
+        }
+    }
+}

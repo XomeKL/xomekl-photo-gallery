@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    @StateObject private var vm = GalleryOptimizerViewModel()
+    @ObservedObject var vm: GalleryOptimizerViewModel
 
     private static let byteFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()

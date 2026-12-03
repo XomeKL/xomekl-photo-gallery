@@ -19,12 +19,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct OptimizeGalleryApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @StateObject private var optimizerVM = GalleryOptimizerViewModel()
+    @StateObject private var libraryModel = MediaLibraryModel()
+    @StateObject private var galleryVM = GalleryViewModel()
+    @StateObject private var duplicatesVM = DuplicatesViewModel()
+    @StateObject private var trashService = TrashService()
 
     var body: some Scene {
         WindowGroup("Optimize Gallery") {
-            ContentView()
+            RootView(
+                optimizerVM: optimizerVM,
+                libraryModel: libraryModel,
+                galleryVM: galleryVM,
+                duplicatesVM: duplicatesVM,
+                trashService: trashService
+            )
         }
-        .defaultSize(width: 720, height: 740)
+        .defaultSize(width: 900, height: 720)
         .windowResizability(.contentMinSize)
     }
 }

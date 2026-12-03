@@ -56,6 +56,41 @@ struct OptimizeGalleryTestRunner {
             try testSingleFileScanInput(tempRoot: tempRoot)
             print("PASS: testSingleFileScanInput")
 
+            try await testLibraryIndexCacheHitAndInvalidation(tempRoot: tempRoot)
+            print("PASS: testLibraryIndexCacheHitAndInvalidation")
+
+            try testLibraryFilterByKindDateGPSAndSearch(tempRoot: tempRoot)
+            print("PASS: testLibraryFilterByKindDateGPSAndSearch")
+
+            try await testThumbnailCachePhotoAndLRUEviction(tempRoot: tempRoot)
+            print("PASS: testThumbnailCachePhotoAndLRUEviction")
+
+            try testPHashIdenticalRecompressedAndDifferent(tempRoot: tempRoot)
+            print("PASS: testPHashIdenticalRecompressedAndDifferent")
+
+            try testDuplicatePrefilterAndPreferredKeep(tempRoot: tempRoot)
+            print("PASS: testDuplicatePrefilterAndPreferredKeep")
+
+            try await testDuplicateFinderCorpusWithSuffixesAndLivePhotoExclusion(tempRoot: tempRoot)
+            print("PASS: testDuplicateFinderCorpusWithSuffixesAndLivePhotoExclusion")
+
+            try testAICosineSimilarity()
+            print("PASS: testAICosineSimilarity")
+
+            try testLaplacianSharpnessOrderingAndPickBestOfSeries(tempRoot: tempRoot)
+            print("PASS: testLaplacianSharpnessOrderingAndPickBestOfSeries")
+
+            try testAICategoryClassificationAndFilter(tempRoot: tempRoot)
+            print("PASS: testAICategoryClassificationAndFilter")
+
+            await testVisionAnalyzeSmokeOrSkip(tempRoot: tempRoot)
+
+            try testFilterByDateRangeAndDuplicates(tempRoot: tempRoot)
+            print("PASS: testFilterByDateRangeAndDuplicates")
+
+            try testGPSCentroidAndLocationClustering(tempRoot: tempRoot)
+            print("PASS: testGPSCentroidAndLocationClustering")
+
             print("ALL_TESTS_PASSED")
         } catch {
             fputs("TEST_FAILED: \(error.localizedDescription)\n", stderr)
@@ -652,6 +687,512 @@ struct OptimizeGalleryTestRunner {
         p.waitUntilExit()
         try check(p.terminationStatus == 0, "Process \(path) exited with \(p.terminationStatus)")
         return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    static func testLibraryIndexCacheHitAndInvalidation(tempRoot: URL) async throws {
+        let root = tempRoot.appendingPathComponent("library_case", isDirectory: true)
+        let mediaDir = root.appendingPathComponent("media", isDirectory: true)
+        let cacheDir = root.appendingPathComponent("cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+
+        let img1 = mediaDir.appendingPathComponent("photo_a.jpg")
+        let img2 = mediaDir.appendingPathComponent("photo_b.png")
+        createTestJPEG(at: img1, width: 120, height: 80, orientation: 6, exifDate: "2024:05:10 12:30:00")
+        createTransparentPNG(at: img2, width: 64, height: 64)
+
+        let first = try await MediaLibraryIndexer.index(root: mediaDir, cacheDirectory: cacheDir)
+        try check(first.items.count == 2, "Expected 2 indexed items, got \(first.items.count)")
+        try check(first.newlyIndexed == 2, "Expected 2 newly indexed, got \(first.newlyIndexed)")
+        try check(first.cacheHits == 0, "Expected 0 cache hits, got \(first.cacheHits)")
+        try check(FileManager.default.fileExists(atPath: first.cacheFileURL.path), "Expected single index file to exist")
+
+        let itemA = first.items.first { $0.url.lastPathComponent == "photo_a.jpg" }
+        try check(itemA?.dateSource == .exif, "Expected EXIF date source for JPEG")
+        try check(itemA?.pixelSize == PixelSize(width: 80, height: 120), "Expected oriented pixelSize 80x120")
+
+        let second = try await MediaLibraryIndexer.index(root: mediaDir, cacheDirectory: cacheDir)
+        try check(second.items.count == 2, "Expected 2 items on cached run")
+        try check(second.cacheHits == 2, "Expected 2 cache hits, got \(second.cacheHits)")
+        try check(second.newlyIndexed == 0, "Expected 0 newly indexed on cached run, got \(second.newlyIndexed)")
+
+        // Modify photo_b size to force invalidation of only that entry.
+        createTransparentPNG(at: img2, width: 200, height: 150)
+        let third = try await MediaLibraryIndexer.index(root: mediaDir, cacheDirectory: cacheDir)
+        try check(third.cacheHits == 1, "Expected 1 cache hit after modifying one file, got \(third.cacheHits)")
+        try check(third.newlyIndexed == 1, "Expected 1 newly indexed after modifying one file, got \(third.newlyIndexed)")
+
+        let updatedB = third.items.first { $0.url.lastPathComponent == "photo_b.png" }
+        try check(updatedB?.pixelSize == PixelSize(width: 200, height: 150), "Expected updated pixelSize 200x150")
+
+        let vector: [Float] = [0.25, -1.5, 3.14159, 0.0]
+        let encoded = MediaLibraryItem.encodeFeaturePrint(vector)
+        let decoded = MediaLibraryItem.decodeFeaturePrint(encoded)
+        try check(decoded == vector, "FeaturePrint round-trip should preserve Float32 values")
+    }
+
+    static func testLibraryFilterByKindDateGPSAndSearch(tempRoot: URL) throws {
+        let now = Date()
+        let yesterday = now.addingTimeInterval(-86_400)
+        let lastWeek = now.addingTimeInterval(-7 * 86_400)
+
+        let items: [MediaLibraryItem] = [
+            MediaLibraryItem(
+                id: "1",
+                url: tempRoot.appendingPathComponent("beach_sunset.jpg"),
+                kind: .photo,
+                fileSize: 1000,
+                modifiedAt: now,
+                captureDate: now,
+                dateSource: .exif,
+                gps: GeoCoordinate(lat: 43.5, lon: 39.7),
+                sceneLabels: [SceneLabel(text: "beach", confidence: 0.92)]
+            ),
+            MediaLibraryItem(
+                id: "2",
+                url: tempRoot.appendingPathComponent("receipt.png"),
+                kind: .photo,
+                fileSize: 500,
+                modifiedAt: yesterday,
+                captureDate: yesterday,
+                dateSource: .fileDate,
+                gps: nil,
+                sceneLabels: [SceneLabel(text: "document", confidence: 0.88)]
+            ),
+            MediaLibraryItem(
+                id: "3",
+                url: tempRoot.appendingPathComponent("trip_clip.mp4"),
+                kind: .video,
+                fileSize: 5000,
+                modifiedAt: lastWeek,
+                captureDate: lastWeek,
+                dateSource: .videoTag,
+                gps: nil
+            )
+        ]
+
+        let onlyPhotos = MediaLibraryIndexer.filter(items, with: LibraryFilter(kind: .photo))
+        try check(onlyPhotos.count == 2, "Expected 2 photos")
+
+        let onlyGPS = MediaLibraryIndexer.filter(items, with: LibraryFilter(onlyWithGPS: true))
+        try check(onlyGPS.map(\.id) == ["1"], "Expected only item 1 with GPS")
+
+        let dateFiltered = MediaLibraryIndexer.filter(
+            items,
+            with: LibraryFilter(dateFrom: yesterday.addingTimeInterval(-60), dateTo: now.addingTimeInterval(60))
+        )
+        try check(dateFiltered.count == 2, "Expected 2 items in date range")
+
+        let labelSearch = MediaLibraryIndexer.filter(items, with: LibraryFilter(searchText: "BEACH"))
+        try check(labelSearch.map(\.id) == ["1"], "Expected label search to match item 1")
+    }
+
+    static func testThumbnailCachePhotoAndLRUEviction(tempRoot: URL) async throws {
+        let mediaDir = tempRoot.appendingPathComponent("thumb_media", isDirectory: true)
+        let cacheDir = tempRoot.appendingPathComponent("thumb_cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+
+        let img1 = mediaDir.appendingPathComponent("big_1.png")
+        let img2 = mediaDir.appendingPathComponent("big_2.png")
+        createPatternPNG(at: img1, width: 800, height: 600, horizontalStripes: true)
+        createPatternPNG(at: img2, width: 800, height: 600, horizontalStripes: false)
+
+        let items = try await MediaLibraryIndexer.index(root: mediaDir, cacheDirectory: cacheDir).items
+        let cache = ThumbnailCache(cacheDirectory: cacheDir, maxBytes: 500 * 1024 * 1024)
+
+        var progressCount = 0
+        var succeededCount = 0
+        for await step in await cache.preheat(items: items) {
+            progressCount = step.completed
+            if step.succeeded { succeededCount += 1 }
+        }
+        try check(progressCount == 2, "Expected preheat progress for 2 items, got \(progressCount)")
+        try check(succeededCount == 2, "Expected 2 succeeded thumbnails in preheat, got \(succeededCount)")
+
+        let thumb1 = await cache.thumbnail(for: items[0])
+        try check(thumb1 != nil && FileManager.default.fileExists(atPath: thumb1!.path), "Expected cached thumbnail on disk")
+        let props = imageProperties(at: thumb1!)
+        let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        try check(max(w, h) <= ThumbnailCache.maxPixelSize, "Expected thumbnail <= 256px, got \(w)x\(h)")
+
+        // Test LRU eviction with tiny limit.
+        let smallCache = ThumbnailCache(cacheDirectory: cacheDir, maxBytes: 1)
+        await smallCache.enforceLRULimit()
+        let remaining = (try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil))?
+            .filter { $0.pathExtension == "jpg" } ?? []
+        try check(remaining.isEmpty, "Expected LRU eviction to remove thumbnails above 1-byte limit")
+    }
+
+    static func testPHashIdenticalRecompressedAndDifferent(tempRoot: URL) throws {
+        let dir = tempRoot.appendingPathComponent("phash_case", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let imgAURL = dir.appendingPathComponent("pattern_a.png")
+        let imgARecompressedURL = dir.appendingPathComponent("pattern_a_recompressed.jpg")
+        let imgBURL = dir.appendingPathComponent("pattern_b.png")
+
+        let cgA = makePatternCGImage(width: 256, height: 256, horizontalStripes: true)
+        let cgB = makePatternCGImage(width: 256, height: 256, horizontalStripes: false)
+        saveCGImage(cgA, to: imgAURL, utType: "public.png" as CFString, quality: nil)
+        saveCGImage(cgA, to: imgARecompressedURL, utType: "public.jpeg" as CFString, quality: 0.65)
+        saveCGImage(cgB, to: imgBURL, utType: "public.png" as CFString, quality: nil)
+
+        let hA = DuplicateFinder.pHash(cgA)
+        let hA2 = DuplicateFinder.computePHash(for: imgARecompressedURL)!
+        let hB = DuplicateFinder.pHash(cgB)
+
+        try check(DuplicateFinder.hammingDistance(hA, hA) == 0, "pHashIdentical must be 0")
+        let recompressedDist = DuplicateFinder.hammingDistance(hA, hA2)
+        try check(recompressedDist < 8, "pHashRecompressed must be < 8, got \(recompressedDist)")
+        let differentDist = DuplicateFinder.hammingDistance(hA, hB)
+        try check(differentDist > 20, "pHashDifferent must be > 20, got \(differentDist)")
+    }
+
+    static func testDuplicatePrefilterAndPreferredKeep(tempRoot: URL) throws {
+        try check(DuplicateFinder.passesSizePrefilter(1000, 900), "10% delta should pass 25% prefilter")
+        try check(!DuplicateFinder.passesSizePrefilter(1000, 500), "50% delta should fail 25% prefilter")
+
+        let now = Date()
+        let smallRes = MediaLibraryItem(
+            id: "small",
+            url: tempRoot.appendingPathComponent("small.jpg"),
+            kind: .photo,
+            fileSize: 500_000,
+            modifiedAt: now,
+            pixelSize: PixelSize(width: 800, height: 600),
+            captureDate: now,
+            dateSource: .exif
+        )
+        let largeRes = MediaLibraryItem(
+            id: "large",
+            url: tempRoot.appendingPathComponent("large.jpg"),
+            kind: .photo,
+            fileSize: 400_000,
+            modifiedAt: now.addingTimeInterval(-100),
+            pixelSize: PixelSize(width: 1920, height: 1080),
+            captureDate: now,
+            dateSource: .exif
+        )
+
+        let keep = DuplicateFinder.preferredKeepItem(in: [smallRes, largeRes])
+        try check(keep?.id == "large", "Expected group to prefer larger resolution over fileSize")
+    }
+
+    static func testDuplicateFinderCorpusWithSuffixesAndLivePhotoExclusion(tempRoot: URL) async throws {
+        let dir = tempRoot.appendingPathComponent("corpus_case", isDirectory: true)
+        let cacheDir = tempRoot.appendingPathComponent("corpus_cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let cg = makePatternCGImage(width: 240, height: 180, horizontalStripes: true)
+        let original = dir.appendingPathComponent("IMG_0001.jpg")
+        let copy1 = dir.appendingPathComponent("IMG_0001 copy.jpg")
+        let copy2 = dir.appendingPathComponent("IMG_0001_1.jpg")
+        let distinct = dir.appendingPathComponent("IMG_0002.jpg")
+        let livePhotoMOV = dir.appendingPathComponent("IMG_0001.mov")
+
+        saveCGImage(cg, to: original, utType: "public.jpeg" as CFString, quality: 0.9)
+        try FileManager.default.copyItem(at: original, to: copy1)
+        try FileManager.default.copyItem(at: original, to: copy2)
+        saveCGImage(makePatternCGImage(width: 240, height: 180, horizontalStripes: false), to: distinct, utType: "public.jpeg" as CFString, quality: 0.9)
+        try Data("fake-mov-companion".utf8).write(to: livePhotoMOV)
+
+        let items = try await MediaLibraryIndexer.index(root: dir, cacheDirectory: cacheDir).items
+        let result = try await DuplicateFinder.findDuplicates(in: items)
+
+        try check(result.duplicateGroups.count == 1, "Expected 1 duplicate group, got \(result.duplicateGroups.count)")
+        let group = result.duplicateGroups[0]
+        try check(group.items.count == 3, "Expected 3 JPEG copies in duplicate group, got \(group.items.count)")
+        try check(group.items.allSatisfy { $0.kind == .photo }, "MOV companion must NOT be grouped with JPGs")
+
+        let movItem = items.first { $0.url.lastPathComponent == "IMG_0001.mov" }!
+        let jpgItem = items.first { $0.url.lastPathComponent == "IMG_0001.jpg" }!
+        try check(DuplicateFinder.isLivePhotoCompanionPair(jpgItem, movItem), "Expected JPG+MOV with same basename to be detected as Live Photo companion")
+
+        // Verify computed hashes can be persisted back into index without re-reading.
+        let updated = jpgItem.updatingHashes(
+            sha256: result.computedSHA256[jpgItem.id],
+            pHash: result.computedPHashes[jpgItem.id]
+        )
+        try check(updated.sha256 != nil && updated.pHash != nil, "Expected updatingHashes to retain computed SHA-256 and pHash")
+        try check(!HelpTopic.duplicates.title.isEmpty && !HelpTopic.duplicates.bodyText.isEmpty, "Expected HelpTopic.duplicates to be populated")
+    }
+
+    static func testAICosineSimilarity() throws {
+        let a: [Float] = [1, 2, 3, 4]
+        let b: [Float] = [1, 0, -1, 0]
+        let selfSim = AIAnalyzer.cosineSimilarity(a, a)
+        let diffSim = AIAnalyzer.cosineSimilarity(a, b)
+        try check(abs(selfSim - 1.0) < 1e-5, "Expected cosineSelf == 1.0, got \(selfSim)")
+        try check(diffSim < 0.5, "Expected cosineDifferent < 0.5, got \(diffSim)")
+    }
+
+    static func testLaplacianSharpnessOrderingAndPickBestOfSeries(tempRoot: URL) throws {
+        let sharpCG = makePatternCGImage(width: 256, height: 256, horizontalStripes: true)
+        let flatCS = CGColorSpaceCreateDeviceRGB()
+        let flatCtx = CGContext(
+            data: nil,
+            width: 256,
+            height: 256,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: flatCS,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )!
+        flatCtx.setFillColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1)
+        flatCtx.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+        let flatCG = flatCtx.makeImage()!
+
+        let sharpScore = AIAnalyzer.laplacianSharpness(sharpCG)
+        let flatScore = AIAnalyzer.laplacianSharpness(flatCG)
+        try check(sharpScore > flatScore, "Expected sharp image (\(sharpScore)) > flat image (\(flatScore))")
+
+        let now = Date()
+        let blurryOpen = MediaLibraryItem(
+            id: "blurry",
+            url: tempRoot.appendingPathComponent("1.jpg"),
+            kind: .photo,
+            fileSize: 2000,
+            modifiedAt: now,
+            pixelSize: PixelSize(width: 1920, height: 1080),
+            captureDate: now,
+            dateSource: .exif
+        )
+        let sharpClosedEyes = MediaLibraryItem(
+            id: "closed",
+            url: tempRoot.appendingPathComponent("2.jpg"),
+            kind: .photo,
+            fileSize: 2000,
+            modifiedAt: now,
+            pixelSize: PixelSize(width: 1920, height: 1080),
+            captureDate: now,
+            dateSource: .exif
+        )
+        let sharpOpenEyes = MediaLibraryItem(
+            id: "best",
+            url: tempRoot.appendingPathComponent("3.jpg"),
+            kind: .photo,
+            fileSize: 1500,
+            modifiedAt: now,
+            pixelSize: PixelSize(width: 1920, height: 1080),
+            captureDate: now,
+            dateSource: .exif
+        )
+
+        let picked = AIAnalyzer.pickBestOfSeries(
+            [blurryOpen, sharpClosedEyes, sharpOpenEyes],
+            sharpnessScores: ["blurry": 10.0, "closed": 200.0, "best": 150.0],
+            eyesScores: ["blurry": 1.0, "closed": 0.2, "best": 0.95]
+        )
+        try check(picked?.id == "best", "Expected pickBestOfSeries to prefer sharp frame with open eyes, got \(picked?.id ?? "nil")")
+    }
+
+    static func testAICategoryClassificationAndFilter(tempRoot: URL) throws {
+        let now = Date()
+        let doc = MediaLibraryItem(
+            id: "doc",
+            url: tempRoot.appendingPathComponent("doc.png"),
+            kind: .photo,
+            fileSize: 100,
+            modifiedAt: now,
+            captureDate: now,
+            dateSource: .fileDate,
+            textLength: 250
+        )
+        let person = MediaLibraryItem(
+            id: "person",
+            url: tempRoot.appendingPathComponent("person.jpg"),
+            kind: .photo,
+            fileSize: 100,
+            modifiedAt: now,
+            captureDate: now,
+            dateSource: .exif,
+            sceneLabels: [SceneLabel(text: "portrait", confidence: 0.9)]
+        )
+        let nature = MediaLibraryItem(
+            id: "nature",
+            url: tempRoot.appendingPathComponent("nature.jpg"),
+            kind: .photo,
+            fileSize: 100,
+            modifiedAt: now,
+            captureDate: now,
+            dateSource: .exif,
+            sceneLabels: [SceneLabel(text: "mountain", confidence: 0.8)]
+        )
+
+        try check(AIAnalyzer.category(for: doc) == .documentsAndScreenshots, "Expected documents category for textLength > 200")
+        try check(AIAnalyzer.category(for: person) == .people, "Expected people category")
+        try check(AIAnalyzer.category(for: nature) == .nature, "Expected nature category")
+
+        let filtered = MediaLibraryIndexer.filter([doc, person, nature], with: LibraryFilter(category: .people))
+        try check(filtered.map(\.id) == ["person"], "Expected category filter to return only person")
+    }
+
+    static func testVisionAnalyzeSmokeOrSkip(tempRoot: URL) async {
+        let dir = tempRoot.appendingPathComponent("vision_smoke", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let imgURL = dir.appendingPathComponent("sample.jpg")
+        saveCGImage(makePatternCGImage(width: 256, height: 256, horizontalStripes: true), to: imgURL, utType: "public.jpeg" as CFString, quality: 0.9)
+
+        let annotations = await AIAnalyzer.analyze(imageAt: imgURL)
+        if annotations.featurePrint != nil {
+            print("PASS: testVisionAnalyzeSmokeOrSkip (featurePrint count=\(annotations.featurePrint?.count ?? 0))")
+        } else {
+            print("SKIP: testVisionAnalyzeSmokeOrSkip (Vision featurePrint unavailable in current runtime)")
+        }
+    }
+
+    static func testFilterByDateRangeAndDuplicates(tempRoot: URL) throws {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let items: [MediaLibraryItem] = [
+            MediaLibraryItem(
+                id: "d1",
+                url: tempRoot.appendingPathComponent("a.jpg"),
+                kind: .photo,
+                fileSize: 100,
+                modifiedAt: base,
+                captureDate: base,
+                dateSource: .exif,
+                gps: GeoCoordinate(lat: 55.75, lon: 37.61),
+                gpsHorizontalAccuracy: 12.0
+            ),
+            MediaLibraryItem(
+                id: "d2",
+                url: tempRoot.appendingPathComponent("b.jpg"),
+                kind: .photo,
+                fileSize: 100,
+                modifiedAt: base,
+                captureDate: base.addingTimeInterval(3600),
+                dateSource: .exif,
+                gps: GeoCoordinate(lat: 55.75, lon: 37.61),
+                gpsHorizontalAccuracy: 150.0 // >= 100m unreliable
+            ),
+            MediaLibraryItem(
+                id: "d3",
+                url: tempRoot.appendingPathComponent("c.jpg"),
+                kind: .photo,
+                fileSize: 100,
+                modifiedAt: base,
+                captureDate: base.addingTimeInterval(86_400),
+                dateSource: .exif
+            )
+        ]
+
+        let rangeFiltered = MediaLibraryIndexer.filter(
+            items,
+            with: LibraryFilter(dateFrom: base, dateTo: base.addingTimeInterval(7200))
+        )
+        try check(rangeFiltered.map(\.id) == ["d1", "d2"], "Expected date range filter to return d1 and d2")
+
+        let dupFiltered = MediaLibraryIndexer.filter(
+            items,
+            with: LibraryFilter(onlyWithDuplicates: true),
+            duplicateItemIDs: ["d2", "d3"]
+        )
+        try check(dupFiltered.map(\.id) == ["d2", "d3"], "Expected duplicates filter to match d2 and d3")
+
+        let reliableGPS = MediaLibraryIndexer.filter(items, with: LibraryFilter(onlyWithGPS: true))
+        try check(reliableGPS.map(\.id) == ["d1"], "Expected GPS accuracy >= 100m to be filtered out")
+        try check(!HelpTopic.gallery.title.isEmpty && !HelpTopic.gallery.bodyText.isEmpty, "Expected HelpTopic.gallery")
+    }
+
+    static func testGPSCentroidAndLocationClustering(tempRoot: URL) throws {
+        let coords = [
+            GeoCoordinate(lat: 10.0, lon: 20.0),
+            GeoCoordinate(lat: 14.0, lon: 24.0)
+        ]
+        let centroid = GeoCoordinate.centroid(of: coords)
+        try check(centroid == GeoCoordinate(lat: 12.0, lon: 22.0), "Expected centroid (12, 22)")
+        try check(GeoCoordinate.centroid(of: []) == nil, "Expected nil centroid for empty list")
+
+        let now = Date()
+        let items: [MediaLibraryItem] = [
+            MediaLibraryItem(
+                id: "g1",
+                url: tempRoot.appendingPathComponent("1.jpg"),
+                kind: .photo,
+                fileSize: 100,
+                modifiedAt: now,
+                captureDate: now,
+                dateSource: .exif,
+                gps: GeoCoordinate(lat: 55.751, lon: 37.611),
+                gpsHorizontalAccuracy: 15
+            ),
+            MediaLibraryItem(
+                id: "g2",
+                url: tempRoot.appendingPathComponent("2.jpg"),
+                kind: .photo,
+                fileSize: 100,
+                modifiedAt: now,
+                captureDate: now,
+                dateSource: .exif,
+                gps: GeoCoordinate(lat: 55.753, lon: 37.613),
+                gpsHorizontalAccuracy: 20
+            ),
+            MediaLibraryItem(
+                id: "g3",
+                url: tempRoot.appendingPathComponent("3.jpg"),
+                kind: .photo,
+                fileSize: 100,
+                modifiedAt: now,
+                captureDate: now,
+                dateSource: .exif,
+                gps: GeoCoordinate(lat: 40.712, lon: -74.006),
+                gpsHorizontalAccuracy: 10
+            )
+        ]
+
+        let clusters = MediaLibraryIndexer.clusterByLocation(items, gridDegrees: 0.05)
+        try check(clusters.count == 2, "Expected 2 geo clusters, got \(clusters.count)")
+        try check(clusters[0].items.count == 2, "Expected largest cluster to have 2 items")
+    }
+
+    private static func makePatternCGImage(width: Int, height: Int, horizontalStripes: Bool) -> CGImage {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )!
+        ctx.setFillColor(red: 0.05, green: 0.05, blue: 0.05, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        for y in 0..<8 {
+            for x in 0..<8 {
+                let value: CGFloat
+                if horizontalStripes {
+                    // Rich 2D gradient + asymmetric blocks (non-degenerate 2D DCT frequencies)
+                    value = CGFloat((x * 3 + y * 5) % 11) / 10.0
+                } else {
+                    // Distinct 2D pattern with inverted/orthogonal structure
+                    value = CGFloat(((7 - x) * 7 + y * 2) % 9) / 8.0
+                }
+                ctx.setFillColor(red: value, green: value * 0.7 + 0.1, blue: 1.0 - value * 0.6, alpha: 1)
+                let rect = CGRect(
+                    x: CGFloat(x) * CGFloat(width) / 8.0,
+                    y: CGFloat(y) * CGFloat(height) / 8.0,
+                    width: CGFloat(width) / 8.0,
+                    height: CGFloat(height) / 8.0
+                )
+                ctx.fill(rect)
+            }
+        }
+        return ctx.makeImage()!
+    }
+
+    private static func saveCGImage(_ img: CGImage, to url: URL, utType: CFString, quality: Double?) {
+        let dest = CGImageDestinationCreateWithURL(url as CFURL, utType, 1, nil)!
+        let props: CFDictionary? = quality.map { [kCGImageDestinationLossyCompressionQuality: $0] as CFDictionary }
+        CGImageDestinationAddImage(dest, img, props)
+        CGImageDestinationFinalize(dest)
+    }
+
+    private static func createPatternPNG(at url: URL, width: Int, height: Int, horizontalStripes: Bool) {
+        let img = makePatternCGImage(width: width, height: height, horizontalStripes: horizontalStripes)
+        saveCGImage(img, to: url, utType: "public.png" as CFString, quality: nil)
     }
 }
 

@@ -277,6 +277,58 @@ final class GalleryOptimizerViewModel: ObservableObject {
         }
     }
 
+    func setSelectedLibraryItems(_ selected: [MediaLibraryItem], rootFolder: URL?) {
+        guard !selected.isEmpty else { return }
+        let rootURL = rootFolder ?? selected[0].url.deletingLastPathComponent()
+        inputFolder = rootURL
+        summary = nil
+        validationError = nil
+
+        if outputFolder == nil {
+            let parent = rootURL.deletingLastPathComponent()
+            outputFolder = parent.appendingPathComponent("\(rootURL.lastPathComponent)_optimized", isDirectory: true)
+        }
+
+        let rootComps = rootURL.standardizedFileURL.pathComponents
+        var mediaItems: [MediaItem] = []
+        var photoCount = 0
+        var videoCount = 0
+        var totalBytes: Int64 = 0
+
+        for entry in selected {
+            let comps = entry.url.deletingLastPathComponent().standardizedFileURL.pathComponents
+            let relSubfolder: String
+            if comps.count > rootComps.count, Array(comps.prefix(rootComps.count)) == rootComps {
+                relSubfolder = comps.dropFirst(rootComps.count).joined(separator: "/")
+            } else {
+                relSubfolder = ""
+            }
+            mediaItems.append(MediaItem(
+                url: entry.url,
+                relativeSubfolder: relSubfolder,
+                kind: entry.kind,
+                fileSize: entry.fileSize
+            ))
+            switch entry.kind {
+            case .photo: photoCount += 1
+            case .video: videoCount += 1
+            }
+            totalBytes += entry.fileSize
+        }
+
+        let scan = FolderScanResult(
+            items: mediaItems,
+            photoCount: photoCount,
+            videoCount: videoCount,
+            skippedOtherCount: 0,
+            totalBytes: totalBytes
+        )
+        cachedScan = scan
+        isScanning = false
+        let sizeStr = Self.byteFormatter.string(fromByteCount: totalBytes)
+        scanSummaryText = "Выбрано из галереи: \(photoCount) фото, \(videoCount) видео (\(sizeStr))"
+    }
+
     func selectPreset(_ preset: CompressionPreset) {
         settings.applyPreset(preset)
     }

@@ -1,6 +1,25 @@
 import Foundation
 import ImageIO
 
+public struct PhotoMetadata: Sendable {
+    public let captureDate: Date?
+    public let pixelSize: PixelSize?
+    public let gps: GeoCoordinate?
+    public let gpsHorizontalAccuracy: Double?
+
+    public init(
+        captureDate: Date? = nil,
+        pixelSize: PixelSize? = nil,
+        gps: GeoCoordinate? = nil,
+        gpsHorizontalAccuracy: Double? = nil
+    ) {
+        self.captureDate = captureDate
+        self.pixelSize = pixelSize
+        self.gps = gps
+        self.gpsHorizontalAccuracy = gpsHorizontalAccuracy
+    }
+}
+
 public struct VideoMetadata: Sendable {
     public let captureDate: Date?
     public let durationSeconds: Double?
@@ -102,33 +121,72 @@ public enum MetadataExtractor {
         }
     }
 
-    private static func extractPhotoExifDate(from url: URL) -> Date? {
+    public static func extractPhotoMetadata(from url: URL) -> PhotoMetadata {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
         else {
-            return nil
+            return PhotoMetadata()
         }
 
         let exifParser = makeFormatter("yyyy:MM:dd HH:mm:ss")
+        var captureDate: Date?
 
         if let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] {
             if let str = exif[kCGImagePropertyExifDateTimeOriginal] as? String,
                let date = exifParser.date(from: str) {
-                return date
-            }
-            if let str = exif[kCGImagePropertyExifDateTimeDigitized] as? String,
-               let date = exifParser.date(from: str) {
-                return date
+                captureDate = date
+            } else if let str = exif[kCGImagePropertyExifDateTimeDigitized] as? String,
+                      let date = exifParser.date(from: str) {
+                captureDate = date
             }
         }
 
-        if let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+        if captureDate == nil,
+           let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
            let str = tiff[kCGImagePropertyTIFFDateTime] as? String,
            let date = exifParser.date(from: str) {
-            return date
+            captureDate = date
         }
 
-        return nil
+        var pixelSize: PixelSize?
+        if let rawWidth = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+           let rawHeight = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+           rawWidth > 0, rawHeight > 0 {
+            let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+            if (5...8).contains(orientation) {
+                pixelSize = PixelSize(width: rawHeight, height: rawWidth)
+            } else {
+                pixelSize = PixelSize(width: rawWidth, height: rawHeight)
+            }
+        }
+
+        var gps: GeoCoordinate?
+        var gpsAccuracy: Double?
+        if let gpsDict = props[kCGImagePropertyGPSDictionary] as? [CFString: Any],
+           var lat = (gpsDict[kCGImagePropertyGPSLatitude] as? NSNumber)?.doubleValue,
+           var lon = (gpsDict[kCGImagePropertyGPSLongitude] as? NSNumber)?.doubleValue {
+            if let latRef = gpsDict[kCGImagePropertyGPSLatitudeRef] as? String,
+               latRef.uppercased() == "S" {
+                lat = -abs(lat)
+            }
+            if let lonRef = gpsDict[kCGImagePropertyGPSLongitudeRef] as? String,
+               lonRef.uppercased() == "W" {
+                lon = -abs(lon)
+            }
+            gps = GeoCoordinate(lat: lat, lon: lon)
+            gpsAccuracy = (gpsDict[kCGImagePropertyGPSHPositioningError] as? NSNumber)?.doubleValue
+        }
+
+        return PhotoMetadata(
+            captureDate: captureDate,
+            pixelSize: pixelSize,
+            gps: gps,
+            gpsHorizontalAccuracy: gpsAccuracy
+        )
+    }
+
+    private static func extractPhotoExifDate(from url: URL) -> Date? {
+        extractPhotoMetadata(from: url).captureDate
     }
 
     private static func extractVideoMetadata(

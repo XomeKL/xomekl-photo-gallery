@@ -287,7 +287,7 @@ public struct ProcessingSettings: Codable, Equatable, Sendable {
     }
 }
 
-public enum MediaKind: Sendable {
+public enum MediaKind: String, Codable, Hashable, Sendable {
     case photo
     case video
 }

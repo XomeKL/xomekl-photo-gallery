@@ -1,0 +1,159 @@
+import Foundation
+import OptimizeGalleryCore
+
+enum AppTab: Hashable {
+    case processing
+    case gallery
+    case tools
+}
+
+@MainActor
+final class MediaLibraryModel: ObservableObject {
+    @Published var selectedTab: AppTab = .processing
+    @Published var inputRoot: URL?
+    @Published private(set) var items: [MediaLibraryItem] = []
+    @Published private(set) var isIndexing: Bool = false
+    @Published private(set) var progress: LibraryIndexProgress?
+    @Published private(set) var aiProgress: AIProgress?
+    @Published private(set) var isAnalyzingAI: Bool = false
+    @Published private(set) var lastCacheHits: Int = 0
+    @Published private(set) var lastNewlyIndexed: Int = 0
+    @Published var error: String?
+
+    private var indexingTask: Task<Void, Never>?
+    private var runID: UInt64 = 0
+
+    func index(root: URL) async {
+        indexingTask?.cancel()
+        runID &+= 1
+        let currentRunID = runID
+
+        inputRoot = root
+        isIndexing = true
+        progress = nil
+        error = nil
+
+        let task = Task { [weak self] in
+            do {
+                let result = try await MediaLibraryIndexer.index(root: root) { [weak self] step in
+                    Task { @MainActor in
+                        guard let model = self, model.runID == currentRunID else { return }
+                        model.progress = step
+                    }
+                }
+                guard !Task.isCancelled, let model = self, model.runID == currentRunID else { return }
+                model.items = result.items
+                model.lastCacheHits = result.cacheHits
+                model.lastNewlyIndexed = result.newlyIndexed
+                model.isIndexing = false
+            } catch is CancellationError {
+                guard let model = self, model.runID == currentRunID else { return }
+                model.isIndexing = false
+            } catch {
+                guard let model = self, model.runID == currentRunID else { return }
+                model.error = error.localizedDescription
+                model.isIndexing = false
+            }
+        }
+
+        indexingTask = task
+        await task.value
+    }
+
+    func refresh() async {
+        guard let inputRoot else { return }
+        await index(root: inputRoot)
+    }
+
+    func cancelIndexing() {
+        runID &+= 1
+        indexingTask?.cancel()
+        indexingTask = nil
+        isIndexing = false
+    }
+
+    func filter(_ filter: LibraryFilter) -> [MediaLibraryItem] {
+        MediaLibraryIndexer.filter(items, with: filter)
+    }
+
+    func applyDuplicateScanResult(_ result: DuplicateSearchResult) {
+        guard !result.computedSHA256.isEmpty || !result.computedPHashes.isEmpty else { return }
+
+        var changed = false
+        let updated = items.map { item -> MediaLibraryItem in
+            let newSHA = result.computedSHA256[item.id]
+            let newPHash = result.computedPHashes[item.id]
+            let needsSHA = newSHA != nil && newSHA != item.sha256
+            let needsPHash = newPHash != nil && newPHash != item.pHash
+            guard needsSHA || needsPHash else { return item }
+            changed = true
+            return item.updatingHashes(sha256: newSHA, pHash: newPHash)
+        }
+
+        guard changed else { return }
+        items = updated
+
+        if let root = inputRoot {
+            let snapshot = updated
+            Task {
+                try? MediaLibraryIndexer.saveIndex(snapshot, for: root)
+            }
+        }
+    }
+
+    func removeItems(withURLs urls: Set<URL>) {
+        guard !urls.isEmpty else { return }
+        let standardized = Set(urls.map { $0.standardizedFileURL })
+        let remaining = items.filter { !standardized.contains($0.url.standardizedFileURL) }
+        guard remaining.count != items.count else { return }
+        items = remaining
+
+        if let root = inputRoot {
+            let snapshot = remaining
+            Task {
+                try? MediaLibraryIndexer.saveIndex(snapshot, for: root)
+            }
+        }
+    }
+
+    func analyzeWithAI() async {
+        let pending = items.filter { $0.featurePrintData == nil }
+        guard !pending.isEmpty else { return }
+
+        runID &+= 1
+        let currentRunID = runID
+        isAnalyzingAI = true
+        aiProgress = nil
+
+        do {
+            let annotationsByID = try await AIAnalyzer.analyzeBatch(items: pending) { [weak self] step in
+                Task { @MainActor in
+                    guard let model = self, model.runID == currentRunID else { return }
+                    model.aiProgress = step
+                }
+            }
+            guard !Task.isCancelled, runID == currentRunID else { return }
+
+            let updated = items.map { item -> MediaLibraryItem in
+                guard let ann = annotationsByID[item.id] else { return item }
+                return item.updatingAnnotations(ann)
+            }
+            items = updated
+            isAnalyzingAI = false
+
+            if let root = inputRoot {
+                let snapshot = updated
+                Task {
+                    try? MediaLibraryIndexer.saveIndex(snapshot, for: root)
+                }
+            }
+        } catch is CancellationError {
+            if runID == currentRunID { isAnalyzingAI = false }
+        } catch {
+            if runID == currentRunID {
+                self.error = error.localizedDescription
+                isAnalyzingAI = false
+            }
+        }
+    }
+}
