@@ -501,7 +501,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
         activeServerRoot = (capturedSettings.uploadToServerEnabled && !trimmedServerPath.isEmpty)
             ? URL(fileURLWithPath: trimmedServerPath, isDirectory: true)
             : nil
-        let cleanupPaths = [outputURL.path, activeServerRoot?.path, FileManager.default.temporaryDirectory.path].compactMap { $0 }
+        let cleanupPaths = ([outputURL.path, activeServerRoot?.path, FileManager.default.temporaryDirectory.path] as [String?]).compactMap { $0 }
         UserDefaults.standard.set(runID.uuidString, forKey: "og.lastActiveRunID")
         UserDefaults.standard.set(cleanupPaths, forKey: "og.lastCleanupPaths")
         let jobID = activityCoordinator?.register(kind: .processing, title: "Обработка медиа") { [weak self] in
