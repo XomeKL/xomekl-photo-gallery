@@ -15,61 +15,61 @@ struct ComparisonPreviewView: View {
     }()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        Button("Выбрать фото…") {
-                            choosePhoto()
-                        }
-
-                        if let firstPhoto = libraryModel.items.first(where: { $0.kind == .photo }),
-                           vm.sourceURL == nil {
-                            Button("Взять из «Галереи»") {
-                                vm.loadImage(at: firstPhoto.url)
-                            }
-                        }
-
-                        if let url = vm.sourceURL {
-                            Text(url.lastPathComponent)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        Picker("Формат", selection: $vm.format) {
-                            ForEach(PhotoOutputFormat.allCases) { fmt in
-                                Text(fmt.rawValue).tag(fmt)
-                            }
-                        }
-                        .frame(width: 150)
-
-                        Button {
-                            onOpenHelp(.comparisonPreview)
-                        } label: {
-                            Image(systemName: "questionmark.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Справка по превью до и после")
+        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                HStack(spacing: DesignTokens.Space.sm) {
+                    Button("Выбрать фото…") {
+                        choosePhoto()
                     }
 
-                    HStack(spacing: 12) {
-                        Text("Качество: \(Int(vm.quality))%")
-                            .frame(width: 110, alignment: .leading)
-                        Slider(value: $vm.quality, in: 60...95, step: 1)
-                            .disabled(vm.sourceURL == nil)
-
-                        if vm.compressedBytes > 0 {
-                            Text("Превью: \(Self.byteFormatter.string(fromByteCount: Int64(vm.compressedBytes)))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if let firstPhoto = libraryModel.items.first(where: { $0.kind == .photo }),
+                       vm.sourceURL == nil {
+                        Button("Взять из «Галереи»") {
+                            vm.loadImage(at: firstPhoto.url)
                         }
+                    }
+
+                    if let url = vm.sourceURL {
+                        Text(url.lastPathComponent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    Picker("Формат", selection: $vm.format) {
+                        ForEach(PhotoOutputFormat.allCases) { fmt in
+                            Text(fmt.rawValue).tag(fmt)
+                        }
+                    }
+                    .frame(width: 150)
+
+                    Button {
+                        onOpenHelp(.comparisonPreview)
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Справка по превью до и после")
+                }
+
+                HStack(spacing: DesignTokens.Space.sm) {
+                    Text("Качество: \(Int(vm.quality))%")
+                        .monospacedDigit()
+                        .frame(width: 110, alignment: .leading)
+                    Slider(value: $vm.quality, in: 60...95, step: 1)
+                        .disabled(vm.sourceURL == nil)
+
+                    if vm.compressedBytes > 0 {
+                        Text("Превью: \(Self.byteFormatter.string(fromByteCount: Int64(vm.compressedBytes)))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .padding(6)
             }
+            .padding(DesignTokens.Space.sm)
+            .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md))
 
             if let error = vm.error {
                 Text(error)

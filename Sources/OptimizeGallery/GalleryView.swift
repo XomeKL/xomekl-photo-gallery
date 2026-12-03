@@ -9,6 +9,7 @@ struct GalleryView: View {
     @ObservedObject var duplicatesVM: DuplicatesViewModel
     let processingInputFolder: URL?
     let onSendToProcessing: ([MediaLibraryItem]) -> Void
+    let onOpenBeforeAfter: (URL) -> Void
 
     private static let gridColumns = [
         GridItem(.adaptive(minimum: 140, maximum: 190), spacing: 10)
@@ -24,7 +25,7 @@ struct GalleryView: View {
 
     var body: some View {
         let currentFiltered = filteredItems
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
             headerSection
             sourceControlsSection(filteredCount: currentFiltered.count)
             if !libraryModel.items.isEmpty {
@@ -33,9 +34,9 @@ struct GalleryView: View {
             }
             contentSection(filtered: currentFiltered)
         }
-        .padding(20)
+        .padding(DesignTokens.Space.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(DesignTokens.windowBackground)
         .onChange(of: libraryModel.items.count) { _, _ in
             galleryVM.pruneSelection(validIDs: Set(libraryModel.items.map(\.id)))
         }
@@ -60,26 +61,18 @@ struct GalleryView: View {
     }
 
     private var headerSection: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 26))
-                .foregroundStyle(.tint)
+        HStack(spacing: DesignTokens.Space.sm) {
+            Image(systemName: galleryVM.viewMode == .map ? "map" : "photo.on.rectangle.angled")
+                .font(.system(size: 24))
+                .foregroundStyle(DesignTokens.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Галерея и карта")
+                Text(galleryVM.viewMode == .map ? "Карта съёмки" : "Галерея")
                     .font(.title2.bold())
                 Text("Фильтры, AI-категории, карта съёмки и отбор в обработку")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-
-            Picker("Режим", selection: $galleryVM.viewMode) {
-                ForEach(GalleryDisplayMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 170)
 
             Button {
                 galleryVM.activeHelpTopic = .gallery
@@ -93,8 +86,7 @@ struct GalleryView: View {
     }
 
     private func sourceControlsSection(filteredCount: Int) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
                 HStack(spacing: 10) {
                     Text("Папка:")
                         .foregroundStyle(.secondary)
@@ -162,13 +154,12 @@ struct GalleryView: View {
                         .foregroundStyle(.red)
                 }
             }
-            .padding(6)
-        }
+            .padding(DesignTokens.Space.sm)
+            .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md))
     }
 
     private var filterBarSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
                 HStack(spacing: 10) {
                     TextField("Поиск по имени или AI-метке…", text: $galleryVM.searchText)
                         .textFieldStyle(.roundedBorder)
@@ -213,8 +204,7 @@ struct GalleryView: View {
                 }
                 .font(.caption)
             }
-            .padding(6)
-        }
+            .padding(.bottom, DesignTokens.Space.xs)
     }
 
     private func selectionBarSection(filtered: [MediaLibraryItem]) -> some View {
@@ -277,7 +267,10 @@ struct GalleryView: View {
                         isSelected: galleryVM.selectedIDs.contains(item.id),
                         onToggleSelect: {
                             galleryVM.toggleSelection(for: item.id)
-                        }
+                        },
+                        onOpenBeforeAfter: item.kind == .photo ? {
+                            onOpenBeforeAfter(item.url)
+                        } : nil
                     )
                     .onAppear {
                         galleryVM.loadThumbnailIfNeeded(for: item)
@@ -353,6 +346,9 @@ private struct GalleryTileView: View {
     let thumbnail: NSImage?
     let isSelected: Bool
     let onToggleSelect: () -> Void
+    let onOpenBeforeAfter: (() -> Void)?
+
+    @State private var isHovered = false
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -384,12 +380,29 @@ private struct GalleryTileView: View {
                     .frame(height: 115)
                     .frame(maxWidth: .infinity)
                     .clipped()
-                    .cornerRadius(6)
+                    .cornerRadius(DesignTokens.Radius.sm)
 
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.white)
-                        .shadow(radius: 2)
-                        .padding(6)
+                    HStack {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isSelected ? DesignTokens.accent : Color.white)
+                            .shadow(radius: 2)
+
+                        Spacer()
+
+                        if isHovered, let onOpenBeforeAfter {
+                            Button(action: onOpenBeforeAfter) {
+                                Image(systemName: "rectangle.split.2x1")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.white)
+                                    .padding(5)
+                                    .background(.black.opacity(0.65), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Сравнить «До / после»")
+                            .accessibilityLabel("Сравнить до и после для \(item.url.lastPathComponent)")
+                        }
+                    }
+                    .padding(6)
                 }
 
                 Text(item.url.lastPathComponent)
@@ -402,6 +415,7 @@ private struct GalleryTileView: View {
                     Text(Self.dateFormatter.string(from: item.captureDate))
                     if MediaLibraryIndexer.hasReliableGPS(item) {
                         Image(systemName: "location.fill")
+                            .foregroundStyle(DesignTokens.accent)
                     }
                     Spacer()
                     if let duration = item.duration {
@@ -413,14 +427,21 @@ private struct GalleryTileView: View {
             }
             .padding(6)
             .background(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.md)
+                    .fill(isSelected ? DesignTokens.softAccentFill : DesignTokens.subtleSurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.md)
                     .stroke(
-                        isSelected ? Color.accentColor : Color.secondary.opacity(0.2),
-                        lineWidth: isSelected ? 2 : 1
+                        isSelected ? DesignTokens.accent : DesignTokens.hairline,
+                        lineWidth: isSelected ? 1.5 : 1
                     )
             )
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
         .accessibilityLabel(item.url.lastPathComponent)
         .accessibilityValue(isSelected ? "Выбран" : "Не выбран")
     }

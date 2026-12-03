@@ -43,7 +43,7 @@ struct OptimizeGalleryApp: App {
                 exportToolsVM: exportToolsVM
             )
         }
-        .defaultSize(width: 900, height: 720)
+        .defaultSize(width: 1040, height: 740)
         .windowResizability(.contentMinSize)
     }
 }

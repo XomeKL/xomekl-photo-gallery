@@ -122,19 +122,28 @@ final class GalleryOptimizerViewModel: ObservableObject {
         }
     }
 
-    var estimatedOutputSummaryText: String? {
+    var scanInputBytes: Int64? {
         guard let scan = cachedScan, scan.totalBytes > 0 else { return nil }
+        return scan.totalBytes
+    }
+
+    var estimatedOutputBytes: Int64? {
+        guard let inputBytes = scanInputBytes else { return nil }
         let history = cachedSizeHistory[settings.preset.rawValue]
-        let estimated = SizeEstimator.estimateOutputBytes(
-            inputBytes: scan.totalBytes,
+        return SizeEstimator.estimateOutputBytes(
+            inputBytes: inputBytes,
             settings: settings,
             history: history
         )
+    }
+
+    var estimatedOutputSummaryText: String? {
+        guard let inputBytes = scanInputBytes, let estimated = estimatedOutputBytes else { return nil }
         let sizeStr = Self.byteFormatter.string(fromByteCount: estimated)
         if settings.preset == .noCompression {
             return "Прогноз результата: ~\(sizeStr) (без сжатия)"
         }
-        let savedPct = max(0, Int(((1.0 - Double(estimated) / Double(scan.totalBytes)) * 100.0).rounded()))
+        let savedPct = max(0, Int(((1.0 - Double(estimated) / Double(inputBytes)) * 100.0).rounded()))
         return "Прогноз результата: ~\(sizeStr) (экономия ~\(savedPct)%)"
     }
 

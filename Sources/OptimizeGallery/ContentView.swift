@@ -14,7 +14,7 @@ struct ContentView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
                 headerSection
                 foldersSection
                 presetsSection
@@ -24,10 +24,10 @@ struct ContentView: View {
                 actionAndProgressSection
                 summarySection
             }
-            .padding(20)
+            .padding(DesignTokens.Space.lg)
         }
         .frame(minWidth: 600, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
-        .background(Color(NSColor.windowBackgroundColor))
+        .background(DesignTokens.windowBackground)
         .sheet(item: $vm.collisionPrompt) { prompt in
             collisionSheet(prompt: prompt)
                 .onDisappear {
@@ -39,10 +39,10 @@ struct ContentView: View {
     }
 
     private var headerSection: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: DesignTokens.Space.sm) {
             Image(systemName: "photo.stack.fill")
-                .font(.system(size: 28))
-                .foregroundStyle(.tint)
+                .font(.system(size: 26))
+                .foregroundStyle(DesignTokens.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Optimize Gallery")
                     .font(.title2.bold())
@@ -52,11 +52,12 @@ struct ContentView: View {
             }
             Spacer()
         }
+        .padding(.bottom, DesignTokens.Space.xxs)
     }
 
     private var foldersSection: some View {
-        GroupBox {
-            VStack(spacing: 10) {
+        CleanSection(title: "Папки", systemImage: "folder") {
+            VStack(spacing: DesignTokens.Space.sm) {
                 folderRow(
                     title: "Источник",
                     url: vm.inputFolder,
@@ -67,11 +68,9 @@ struct ContentView: View {
                     handleFolderDrop(providers: providers)
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(vm.isDropTargeted ? Color.accentColor : Color.clear, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.md)
+                        .stroke(vm.isDropTargeted ? DesignTokens.accent : Color.clear, lineWidth: 2)
                 )
-
-                Divider()
 
                 folderRow(
                     title: "Папка назначения",
@@ -81,7 +80,7 @@ struct ContentView: View {
                 )
 
                 if vm.isScanning {
-                    HStack(spacing: 6) {
+                    HStack(spacing: DesignTokens.Space.xs) {
                         ProgressView()
                             .controlSize(.small)
                         Text("Сканирование папки…")
@@ -89,9 +88,8 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
-                    .padding(.top, 2)
                 } else if let scanText = vm.scanSummaryText {
-                    HStack(spacing: 6) {
+                    HStack(spacing: DesignTokens.Space.xs) {
                         Image(systemName: "info.circle")
                             .foregroundStyle(.secondary)
                         Text(scanText)
@@ -99,22 +97,36 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                     }
-                    .padding(.top, 2)
                 }
 
-                if let estimateText = vm.estimatedOutputSummaryText {
-                    HStack(spacing: 6) {
+                if let inputBytes = vm.scanInputBytes, let estBytes = vm.estimatedOutputBytes {
+                    let savedPct = inputBytes > 0 ? max(0, Int(((1.0 - Double(estBytes) / Double(inputBytes)) * 100.0).rounded())) : 0
+                    HStack(spacing: DesignTokens.Space.xs) {
                         Image(systemName: "chart.line.downtrend.xyaxis")
-                            .foregroundStyle(.secondary)
-                        Text(estimateText)
+                            .foregroundStyle(DesignTokens.accent)
+                        Text("Прогноз:")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Text("≈ \(formatBytes(inputBytes)) → ≈ \(formatBytes(estBytes))")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .contentTransition(.numericText())
+                            .animation(.snappy(duration: 0.25), value: estBytes)
+                        if vm.settings.preset != .noCompression {
+                            Text("(−\(savedPct)%)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(DesignTokens.accent)
+                                .contentTransition(.numericText())
+                                .animation(.snappy(duration: 0.25), value: savedPct)
+                        }
                         Spacer()
                     }
+                    .padding(.horizontal, DesignTokens.Space.xs)
+                    .padding(.vertical, DesignTokens.Space.xxs)
+                    .background(DesignTokens.softAccentFill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.sm))
                 }
 
                 if let msg = vm.validationMessage ?? vm.validationError {
-                    HStack(spacing: 6) {
+                    HStack(spacing: DesignTokens.Space.xs) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                         Text(msg)
@@ -122,13 +134,8 @@ struct ContentView: View {
                             .foregroundStyle(.orange)
                         Spacer()
                     }
-                    .padding(.top, 2)
                 }
             }
-            .padding(6)
-        } label: {
-            Label("Папки", systemImage: "folder")
-                .font(.headline)
         }
     }
 
@@ -155,9 +162,9 @@ struct ContentView: View {
     }
 
     private var presetsSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
+        CleanSection(title: "Пресет сжатия", systemImage: "slider.horizontal.3", onHelp: { vm.activeHelpTopic = .presets }) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                HStack(spacing: DesignTokens.Space.xs) {
                     ForEach(CompressionPreset.selectableCases) { preset in
                         let isSelected = vm.settings.preset == preset
                         Button {
@@ -167,9 +174,9 @@ struct ContentView: View {
                                 .font(.subheadline.weight(isSelected ? .semibold : .regular))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 7)
-                                .background(isSelected ? Color.accentColor : Color(NSColor.controlBackgroundColor))
+                                .background(isSelected ? DesignTokens.accent : DesignTokens.subtleSurface)
                                 .foregroundStyle(isSelected ? Color.white : Color.primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.sm))
                         }
                         .buttonStyle(.plain)
                         .disabled(vm.isProcessing)
@@ -180,16 +187,14 @@ struct ContentView: View {
                     if vm.settings.preset == .custom {
                         Text("Свои настройки:")
                             .font(.caption.bold())
-                            .foregroundStyle(.tint)
+                            .foregroundStyle(DesignTokens.accent)
                     }
                     Text(vm.settings.preset.subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
-                Divider()
-
-                HStack(spacing: 16) {
+                HStack(spacing: DesignTokens.Space.md) {
                     Text("Обрабатывать:")
                         .font(.subheadline.weight(.medium))
                     Toggle("Фото", isOn: $vm.settings.includePhotos)
@@ -200,20 +205,13 @@ struct ContentView: View {
                 }
                 .font(.subheadline)
             }
-            .padding(6)
-        } label: {
-            HStack(spacing: 6) {
-                Label("Пресет сжатия", systemImage: "slider.horizontal.3")
-                    .font(.headline)
-                helpButton(for: .presets)
-            }
         }
     }
 
     private var namingAndStructureSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
+        CleanSection(title: "Имена, папки и метаданные", systemImage: "textformat") {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                HStack(spacing: DesignTokens.Space.xs) {
                     HStack(spacing: 4) {
                         Text("Шаблон имени")
                             .font(.subheadline.weight(.medium))
@@ -235,9 +233,7 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Divider()
-
-                HStack(spacing: 8) {
+                HStack(spacing: DesignTokens.Space.xs) {
                     HStack(spacing: 4) {
                         Text("Раскладка")
                             .font(.subheadline.weight(.medium))
@@ -259,9 +255,7 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Divider()
-
-                HStack(spacing: 14) {
+                HStack(spacing: DesignTokens.Space.md) {
                     Toggle("Сохранять метаданные (EXIF, GPS)", isOn: $vm.settings.preserveMetadata)
                         .disabled(vm.isProcessing || vm.settings.preset == .noCompression)
                     Toggle("Не сохранять, если стало тяжелее (при том же формате)", isOn: $vm.settings.avoidBloatingSameFormat)
@@ -274,10 +268,6 @@ struct ContentView: View {
                     .disabled(vm.isProcessing || vm.settings.preset == .noCompression || !vm.settings.preserveMetadata)
                     .font(.subheadline)
             }
-            .padding(6)
-        } label: {
-            Label("Имена, папки и метаданные", systemImage: "textformat")
-                .font(.headline)
         }
     }
 
@@ -286,164 +276,168 @@ struct ContentView: View {
         let photoDisabled = isNoComp || !vm.settings.includePhotos
         let videoDisabled = isNoComp || !vm.settings.includeVideos
 
-        return HStack(alignment: .top, spacing: 12) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        HStack(spacing: 4) {
-                            Text("Формат")
-                            helpButton(for: .photoFormat)
-                        }
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { vm.settings.photoFormat },
-                            set: {
-                                vm.settings.photoFormat = $0
-                                vm.markCustomIfNeeded()
+        return VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+            HStack(alignment: .top, spacing: DesignTokens.Space.lg) {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                    Label("Фото", systemImage: "photo")
+                        .font(.headline)
+                    VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                        HStack {
+                            HStack(spacing: 4) {
+                                Text("Формат")
+                                helpButton(for: .photoFormat)
                             }
-                        )) {
-                            ForEach(PhotoOutputFormat.allCases) { fmt in
-                                Text(fmt.rawValue).tag(fmt)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { vm.settings.photoFormat },
+                                set: {
+                                    vm.settings.photoFormat = $0
+                                    vm.markCustomIfNeeded()
+                                }
+                            )) {
+                                ForEach(PhotoOutputFormat.allCases) { fmt in
+                                    Text(fmt.rawValue).tag(fmt)
+                                }
                             }
+                            .labelsHidden()
+                            .frame(width: 155)
                         }
-                        .labelsHidden()
-                        .frame(width: 155)
-                    }
 
-                    HStack {
-                        HStack(spacing: 4) {
-                            Text("Макс. сторона")
-                            helpButton(for: .photoDimensionAndQuality)
-                        }
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { vm.settings.photoMaxDimension },
-                            set: {
-                                vm.settings.photoMaxDimension = $0
-                                vm.markCustomIfNeeded()
+                        HStack {
+                            HStack(spacing: 4) {
+                                Text("Макс. сторона")
+                                helpButton(for: .photoDimensionAndQuality)
                             }
-                        )) {
-                            ForEach(PhotoMaxDimension.allCases) { dim in
-                                Text(dim.title).tag(dim)
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { vm.settings.photoMaxDimension },
+                                set: {
+                                    vm.settings.photoMaxDimension = $0
+                                    vm.markCustomIfNeeded()
+                                }
+                            )) {
+                                ForEach(PhotoMaxDimension.allCases) { dim in
+                                    Text(dim.title).tag(dim)
+                                }
                             }
+                            .labelsHidden()
+                            .frame(width: 155)
                         }
-                        .labelsHidden()
-                        .frame(width: 155)
-                    }
 
-                    VStack(alignment: .leading, spacing: 4) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Качество")
+                                Spacer()
+                                Text("\(Int(vm.settings.photoQuality))%")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { vm.settings.photoQuality },
+                                    set: {
+                                        vm.settings.photoQuality = $0
+                                        vm.markCustomIfNeeded()
+                                    }
+                                ),
+                                in: 60...95,
+                                step: 1
+                            )
+                        }
+                    }
+                    .font(.subheadline)
+                    .padding(DesignTokens.Space.sm)
+                    .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md))
+                }
+                .disabled(photoDisabled)
+                .opacity((vm.settings.preset == .noCompression || !vm.settings.includePhotos) ? 0.5 : 1.0)
+
+                VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                    Label("Видео", systemImage: "film")
+                        .font(.headline)
+                    VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                        HStack {
+                            HStack(spacing: 4) {
+                                Text("Формат")
+                                helpButton(for: .videoFormat)
+                            }
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { vm.settings.videoFormat },
+                                set: {
+                                    vm.settings.videoFormat = $0
+                                    vm.markCustomIfNeeded()
+                                }
+                            )) {
+                                ForEach(VideoOutputFormat.allCases) { fmt in
+                                    Text(fmt.rawValue).tag(fmt)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 155)
+                        }
+
+                        HStack {
+                            Text("Макс. размер")
+                            Spacer()
+                            Picker("", selection: Binding(
+                                get: { vm.settings.videoMaxResolution },
+                                set: {
+                                    vm.settings.videoMaxResolution = $0
+                                    vm.markCustomIfNeeded()
+                                }
+                            )) {
+                                ForEach(VideoMaxResolution.allCases) { res in
+                                    Text(res.title).tag(res)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 155)
+                        }
+
                         HStack {
                             Text("Качество")
                             Spacer()
-                            Text("\(Int(vm.settings.photoQuality))%")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { vm.settings.photoQuality },
+                            Picker("", selection: Binding(
+                                get: { vm.settings.videoQuality },
                                 set: {
-                                    vm.settings.photoQuality = $0
+                                    vm.settings.videoQuality = $0
                                     vm.markCustomIfNeeded()
                                 }
-                            ),
-                            in: 60...95,
-                            step: 1
-                        )
-                    }
-                }
-                .font(.subheadline)
-                .padding(6)
-            } label: {
-                Label("Фото", systemImage: "photo")
-                    .font(.headline)
-            }
-            .disabled(photoDisabled)
-            .opacity((vm.settings.preset == .noCompression || !vm.settings.includePhotos) ? 0.5 : 1.0)
+                            )) {
+                                ForEach(VideoQualityLevel.allCases) { lvl in
+                                    Text(lvl.rawValue).tag(lvl)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(width: 155)
+                        }
 
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
                         HStack(spacing: 4) {
-                            Text("Формат")
-                            helpButton(for: .videoFormat)
+                            Toggle("Аппаратное ускорение Mac", isOn: $vm.settings.useHardwareAcceleration)
+                                .font(.caption)
+                            helpButton(for: .videoHardwareAccel)
                         }
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { vm.settings.videoFormat },
-                            set: {
-                                vm.settings.videoFormat = $0
-                                vm.markCustomIfNeeded()
-                            }
-                        )) {
-                            ForEach(VideoOutputFormat.allCases) { fmt in
-                                Text(fmt.rawValue).tag(fmt)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 155)
-                    }
 
-                    HStack {
-                        Text("Макс. размер")
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { vm.settings.videoMaxResolution },
-                            set: {
-                                vm.settings.videoMaxResolution = $0
-                                vm.markCustomIfNeeded()
-                            }
-                        )) {
-                            ForEach(VideoMaxResolution.allCases) { res in
-                                Text(res.title).tag(res)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 155)
-                    }
-
-                    HStack {
-                        Text("Качество")
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { vm.settings.videoQuality },
-                            set: {
-                                vm.settings.videoQuality = $0
-                                vm.markCustomIfNeeded()
-                            }
-                        )) {
-                            ForEach(VideoQualityLevel.allCases) { lvl in
-                                Text(lvl.rawValue).tag(lvl)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 155)
-                    }
-
-                    HStack(spacing: 4) {
-                        Toggle("Аппаратное ускорение Mac", isOn: $vm.settings.useHardwareAcceleration)
+                        Toggle("Сохранять HDR (10-bit)", isOn: $vm.settings.preserveHDR)
                             .font(.caption)
-                        helpButton(for: .videoHardwareAccel)
+                            .help("Вкл — HDR-видео остаётся в 10-bit HDR (HEVC) с исходными цветами. Выкл — конвертируется в 8-bit SDR.")
                     }
-
-                    Toggle("Сохранять HDR (10-bit)", isOn: $vm.settings.preserveHDR)
-                        .font(.caption)
-                        .help("Вкл — HDR-видео остаётся в 10-bit HDR (HEVC) с исходными цветами. Выкл — конвертируется в 8-bit SDR.")
+                    .font(.subheadline)
+                    .padding(DesignTokens.Space.sm)
+                    .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md))
                 }
-                .font(.subheadline)
-                .padding(6)
-            } label: {
-                Label("Видео", systemImage: "film")
-                    .font(.headline)
+                .disabled(videoDisabled)
+                .opacity((vm.settings.preset == .noCompression || !vm.settings.includeVideos) ? 0.5 : 1.0)
             }
-            .disabled(videoDisabled)
-            .opacity((vm.settings.preset == .noCompression || !vm.settings.includeVideos) ? 0.5 : 1.0)
+            Divider()
+                .padding(.top, DesignTokens.Space.xs)
         }
     }
 
     private var serverUploadSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
+        CleanSection(title: "Отправка на сервер", systemImage: "externaldrive.connected.to.line.below", onHelp: { vm.activeHelpTopic = .serverUpload }) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                 HStack {
                     Toggle("После завершения копировать на сервер", isOn: $vm.settings.uploadToServerEnabled)
                         .font(.subheadline.weight(.medium))
@@ -460,10 +454,10 @@ struct ContentView: View {
                                     .font(.caption.weight(.medium))
                                     .foregroundStyle(.green)
                             case .willCreate:
-                                Circle().fill(Color.blue).frame(width: 8, height: 8)
+                                Circle().fill(DesignTokens.accent).frame(width: 8, height: 8)
                                 Text("Будет создана")
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(.blue)
+                                    .foregroundStyle(DesignTokens.accent)
                                 Button("Создать") {
                                     vm.createServerFolderNow()
                                 }
@@ -495,12 +489,13 @@ struct ContentView: View {
                             }
                             .buttonStyle(.borderless)
                             .help("Проверить доступность папки сервера")
+                            .accessibilityLabel("Проверить доступность папки сервера")
                         }
                     }
                 }
 
                 if vm.settings.uploadToServerEnabled {
-                    HStack(spacing: 10) {
+                    HStack(spacing: DesignTokens.Space.sm) {
                         Text("Путь сервера")
                             .font(.subheadline)
                             .frame(width: 105, alignment: .leading)
@@ -522,7 +517,7 @@ struct ContentView: View {
                             .foregroundStyle(.orange)
                     }
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: DesignTokens.Space.sm) {
                         Text("При совпадении")
                             .font(.subheadline)
                             .frame(width: 105, alignment: .leading)
@@ -542,80 +537,72 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(6)
-        } label: {
-            HStack(spacing: 6) {
-                Label("Отправка на сервер", systemImage: "externaldrive.connected.to.line.below")
-                    .font(.headline)
-                helpButton(for: .serverUpload)
-            }
         }
     }
 
     private var actionAndProgressSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    if vm.isProcessing {
-                        Button(role: .destructive) {
-                            vm.cancelProcessing()
-                        } label: {
-                            Label("Остановить", systemImage: "stop.fill")
-                                .frame(minWidth: 130)
-                        }
-                        .controlSize(.large)
-                    } else {
-                        Button {
-                            vm.startProcessing()
-                        } label: {
-                            Label(
-                                vm.settings.preset == .noCompression ? "Запустить копирование" : "Запустить обработку",
-                                systemImage: "play.fill"
-                            )
-                            .frame(minWidth: 180)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .disabled(!vm.canStart)
+        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+            HStack {
+                if vm.isProcessing {
+                    Button(role: .destructive) {
+                        vm.cancelProcessing()
+                    } label: {
+                        Label("Остановить", systemImage: "stop.fill")
+                            .frame(minWidth: 130)
                     }
-
-                    Spacer()
-
-                    if vm.isProcessing {
-                        progressCounterView
+                    .controlSize(.large)
+                } else {
+                    Button {
+                        vm.startProcessing()
+                    } label: {
+                        Label(
+                            vm.settings.preset == .noCompression ? "Запустить копирование" : "Запустить обработку",
+                            systemImage: "play.fill"
+                        )
+                        .frame(minWidth: 180)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!vm.canStart)
                 }
 
-                if vm.isProcessing {
-                    ProgressView(value: (vm.totalFiles > 0 || vm.phase == .uploadingToServer) ? vm.progressFraction : nil)
-                        .progressViewStyle(.linear)
+                Spacer()
 
-                    HStack(spacing: 8) {
-                        Image(systemName: vm.phase == .uploadingToServer ? "arrow.up.doc" : (vm.currentFileKind == .video ? "film" : "photo"))
-                            .foregroundStyle(.tint)
-                        Text(vm.currentFileStatus)
-                            .font(.caption.weight(.medium))
+                if vm.isProcessing {
+                    progressCounterView
+                }
+            }
+
+            if vm.isProcessing {
+                ProgressView(value: (vm.totalFiles > 0 || vm.phase == .uploadingToServer) ? vm.progressFraction : nil)
+                    .progressViewStyle(.linear)
+
+                HStack(spacing: DesignTokens.Space.xs) {
+                    Image(systemName: vm.phase == .uploadingToServer ? "arrow.up.doc" : (vm.currentFileKind == .video ? "film" : "photo"))
+                        .foregroundStyle(DesignTokens.accent)
+                    Text(vm.currentFileStatus)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(vm.currentFileName)
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    if vm.phase == .processingMedia && vm.bytesBeforeSoFar > 0 {
+                        Text("\(formatBytes(vm.bytesBeforeSoFar)) → \(formatBytes(vm.bytesAfterSoFar))")
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
-                        Text(vm.currentFileName)
-                            .font(.caption.monospaced())
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
-                        if vm.phase == .processingMedia && vm.bytesBeforeSoFar > 0 {
-                            Text("\(formatBytes(vm.bytesBeforeSoFar)) → \(formatBytes(vm.bytesAfterSoFar))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        } else if vm.phase == .uploadingToServer && vm.uploadTotalBytes > 0 {
-                            let speedMB = vm.uploadSpeedBytesPerSec / (1024 * 1024)
-                            Text("\(formatBytes(vm.uploadCopiedBytes)) / \(formatBytes(vm.uploadTotalBytes)) • \(String(format: "%.1f МБ/с", speedMB))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
+                    } else if vm.phase == .uploadingToServer && vm.uploadTotalBytes > 0 {
+                        let speedMB = vm.uploadSpeedBytesPerSec / (1024 * 1024)
+                        Text("\(formatBytes(vm.uploadCopiedBytes)) / \(formatBytes(vm.uploadTotalBytes)) • \(String(format: "%.1f МБ/с", speedMB))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .padding(6)
         }
+        .padding(DesignTokens.Space.md)
+        .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.lg))
     }
 
     @ViewBuilder
@@ -915,4 +902,9 @@ struct ContentView: View {
         }
         return true
     }
+}
+
+#Preview {
+    ContentView(vm: GalleryOptimizerViewModel())
+        .frame(width: 780, height: 740)
 }

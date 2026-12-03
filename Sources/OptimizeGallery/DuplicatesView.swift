@@ -45,8 +45,7 @@ struct DuplicatesView: View {
     }
 
     private var toolbarSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
                 HStack(spacing: 10) {
                     if vm.isScanning {
                         Button("Отмена") {
@@ -100,8 +99,8 @@ struct DuplicatesView: View {
                     }
                 }
             }
-            .padding(6)
-        }
+            .padding(DesignTokens.Space.sm)
+            .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md))
     }
 
     @ViewBuilder
@@ -209,34 +208,34 @@ private struct DuplicateGroupCard: View {
     ]
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(groupTitle)
-                        .font(.subheadline.bold())
-                    Spacer()
-                    Text("\(group.items.count) ф.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
+            HStack {
+                Text(groupTitle)
+                    .font(.subheadline.bold())
+                Spacer()
+                Text("\(group.items.count) ф.")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
 
-                LazyVGrid(columns: Self.columns, spacing: 10) {
-                    ForEach(group.items) { item in
-                        DuplicateItemCard(
-                            item: item,
-                            thumbnail: thumbnails[item.id],
-                            isRecommended: item.id == group.recommendedKeepID,
-                            isKept: selectedKeepID == item.id,
-                            selectable: onSelectKeep != nil,
-                            onSelect: { onSelectKeep?(item.id) }
-                        )
-                        .onAppear {
-                            onAppearItem(item)
-                        }
+            LazyVGrid(columns: Self.columns, spacing: DesignTokens.Space.sm) {
+                ForEach(group.items) { item in
+                    DuplicateItemCard(
+                        item: item,
+                        thumbnail: thumbnails[item.id],
+                        isRecommended: item.id == group.recommendedKeepID,
+                        isKept: selectedKeepID == item.id,
+                        selectable: onSelectKeep != nil,
+                        onSelect: { onSelectKeep?(item.id) }
+                    )
+                    .onAppear {
+                        onAppearItem(item)
                     }
                 }
             }
-            .padding(6)
+
+            Divider()
+                .padding(.top, DesignTokens.Space.xs)
         }
     }
 
@@ -297,7 +296,9 @@ private struct DuplicateItemCard: View {
                 .frame(height: 120)
                 .frame(maxWidth: .infinity)
                 .clipped()
-                .cornerRadius(6)
+                .cornerRadius(DesignTokens.Radius.sm)
+                .saturation((!selectable || isKept) ? 1.0 : 0.25)
+                .opacity((!selectable || isKept) ? 1.0 : 0.7)
 
                 if isRecommended {
                     Text("Лучшее")

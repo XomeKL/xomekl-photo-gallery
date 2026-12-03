@@ -8,56 +8,56 @@ struct FaceBlurView: View {
     let onOpenHelp: (HelpTopic) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 10) {
-                        Button("Выбрать фото…") {
-                            choosePhoto()
+        VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                HStack(spacing: DesignTokens.Space.sm) {
+                    Button("Выбрать фото…") {
+                        choosePhoto()
+                    }
+                    .disabled(vm.isProcessing)
+
+                    if let firstPhoto = libraryModel.items.first(where: { $0.kind == .photo }),
+                       vm.sourceURL == nil {
+                        Button("Взять из «Галереи»") {
+                            vm.selectImage(at: firstPhoto.url)
                         }
                         .disabled(vm.isProcessing)
-
-                        if let firstPhoto = libraryModel.items.first(where: { $0.kind == .photo }),
-                           vm.sourceURL == nil {
-                            Button("Взять из «Галереи»") {
-                                vm.selectImage(at: firstPhoto.url)
-                            }
-                            .disabled(vm.isProcessing)
-                        }
-
-                        if let url = vm.sourceURL {
-                            Text(url.lastPathComponent)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        Button("Размыть лица") {
-                            Task { await vm.runBlur() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(vm.sourceURL == nil || vm.isProcessing)
-
-                        Button {
-                            onOpenHelp(.faceBlur)
-                        } label: {
-                            Image(systemName: "questionmark.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Справка по размытию лиц")
                     }
 
-                    HStack(spacing: 12) {
-                        Text("Радиус размытия: \(Int(vm.blurRadius))")
-                            .frame(width: 160, alignment: .leading)
-                        Slider(value: $vm.blurRadius, in: 10...50, step: 2)
-                            .disabled(vm.isProcessing)
+                    if let url = vm.sourceURL {
+                        Text(url.lastPathComponent)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.secondary)
                     }
+
+                    Spacer()
+
+                    Button("Размыть лица") {
+                        Task { await vm.runBlur() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.sourceURL == nil || vm.isProcessing)
+
+                    Button {
+                        onOpenHelp(.faceBlur)
+                    } label: {
+                        Image(systemName: "questionmark.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Справка по размытию лиц")
                 }
-                .padding(6)
+
+                HStack(spacing: DesignTokens.Space.sm) {
+                    Text("Радиус размытия: \(Int(vm.blurRadius))")
+                        .monospacedDigit()
+                        .frame(width: 170, alignment: .leading)
+                    Slider(value: $vm.blurRadius, in: 10...50, step: 2)
+                        .disabled(vm.isProcessing)
+                }
             }
+            .padding(DesignTokens.Space.sm)
+            .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md))
 
             if let error = vm.error {
                 Text(error)

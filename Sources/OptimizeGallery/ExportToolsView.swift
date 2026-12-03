@@ -44,26 +44,13 @@ struct ExportToolsView: View {
     }
 
     private var htmlCard: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Label("HTML-галерея", systemImage: "globe")
-                        .font(.headline)
-                    Spacer()
-                    Button {
-                        onOpenHelp(.exportTools)
-                    } label: {
-                        Image(systemName: "questionmark.circle")
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Справка по HTML-галерее и слайдшоу")
-                }
-
+        CleanSection(title: "HTML-галерея", systemImage: "globe", onHelp: { onOpenHelp(.exportTools) }) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                 Text("Создаёт автономный index.html и папку thumbs/ для \(libraryModel.items.count) файлов (без интернета).")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
-                HStack(spacing: 10) {
+                HStack(spacing: DesignTokens.Space.sm) {
                     Button(vm.isExportingHTML ? "Экспорт…" : "Экспортировать HTML-галерею…") {
                         chooseHTMLDirectory()
                     }
@@ -80,30 +67,27 @@ struct ExportToolsView: View {
                     }
                 }
             }
-            .padding(6)
         }
     }
 
     private var slideshowCard: some View {
         let photoCount = libraryModel.items.filter { $0.kind == .photo }.count
 
-        return GroupBox {
-            VStack(alignment: .leading, spacing: 10) {
-                Label("Слайдшоу (MP4)", systemImage: "film.stack")
-                    .font(.headline)
-
+        return CleanSection(title: "Слайдшоу (MP4)", systemImage: "film.stack", showDivider: false) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                 Text("Собирает видео из \(photoCount) фото с плавным переходом (xfade).")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
 
-                HStack(spacing: 12) {
+                HStack(spacing: DesignTokens.Space.sm) {
                     Text("Длительность фото: \(String(format: "%.1f", vm.secondsPerPhoto)) с")
+                        .monospacedDigit()
                         .frame(width: 190, alignment: .leading)
                     Slider(value: $vm.secondsPerPhoto, in: 2.0...6.0, step: 0.5)
                         .disabled(vm.isExportingSlideshow)
                 }
 
-                HStack(spacing: 10) {
+                HStack(spacing: DesignTokens.Space.sm) {
                     if vm.isExportingSlideshow {
                         Button("Отмена") {
                             vm.cancelSlideshow()
@@ -128,7 +112,6 @@ struct ExportToolsView: View {
                     }
                 }
             }
-            .padding(6)
         }
     }
 

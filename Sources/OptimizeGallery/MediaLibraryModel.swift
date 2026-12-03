@@ -1,15 +1,45 @@
 import Foundation
 import OptimizeGalleryCore
 
-enum AppTab: Hashable {
+enum AppSection: String, CaseIterable, Identifiable, Hashable {
     case processing
     case gallery
-    case tools
+    case map
+    case duplicates
+    case beforeAfter
+    case faceBlur
+    case export
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .processing: return "Обработка"
+        case .gallery: return "Галерея"
+        case .map: return "Карта"
+        case .duplicates: return "Дубликаты"
+        case .beforeAfter: return "До / после"
+        case .faceBlur: return "Размытие лиц"
+        case .export: return "Экспорт"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .processing: return "slider.horizontal.3"
+        case .gallery: return "photo.on.rectangle.angled"
+        case .map: return "map"
+        case .duplicates: return "square.on.square.dashed"
+        case .beforeAfter: return "rectangle.split.2x1"
+        case .faceBlur: return "eye.slash"
+        case .export: return "square.and.arrow.up"
+        }
+    }
 }
 
 @MainActor
 final class MediaLibraryModel: ObservableObject {
-    @Published var selectedTab: AppTab = .processing
+    @Published var selectedSection: AppSection = .processing
     @Published var inputRoot: URL?
     @Published private(set) var items: [MediaLibraryItem] = []
     @Published private(set) var isIndexing: Bool = false
