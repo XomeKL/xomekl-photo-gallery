@@ -11,23 +11,22 @@ struct ExportToolsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if libraryModel.items.isEmpty {
-                GroupBox {
-                    HStack {
-                        Image(systemName: "info.circle")
-                            .foregroundStyle(.secondary)
-                        Text("Сначала проиндексируйте папку во вкладке «Галерея».")
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button {
-                            onOpenHelp(.exportTools)
-                        } label: {
-                            Image(systemName: "questionmark.circle")
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Справка по экспорту")
+                HStack(spacing: DesignTokens.Space.sm) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
+                    Text("Сначала проиндексируйте папку во вкладке «Галерея».")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        onOpenHelp(.exportTools)
+                    } label: {
+                        Image(systemName: "questionmark.circle")
                     }
-                    .padding(6)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Справка по экспорту")
                 }
+                .padding(DesignTokens.Space.sm)
+                .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md))
             } else {
                 htmlCard
                 slideshowCard
@@ -136,4 +135,14 @@ struct ExportToolsView: View {
             Task { await vm.exportSlideshow(items: libraryModel.items, to: url) }
         }
     }
+}
+
+#Preview {
+    ExportToolsView(
+        vm: ExportToolsViewModel(),
+        libraryModel: MediaLibraryModel(),
+        onOpenHelp: { _ in }
+    )
+    .padding()
+    .frame(width: 760, height: 480)
 }

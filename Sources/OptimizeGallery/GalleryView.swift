@@ -311,7 +311,7 @@ struct GalleryView: View {
                             } label: {
                                 ZStack {
                                     Circle()
-                                        .fill(Color.accentColor)
+                                        .fill(DesignTokens.accent)
                                         .frame(width: 30, height: 30)
                                     Text("\(cluster.items.count)")
                                         .font(.caption.bold())
@@ -512,4 +512,16 @@ private struct ClusterPreviewSheet: View {
         .padding(16)
         .frame(width: 480, height: 380)
     }
+}
+
+#Preview {
+    GalleryView(
+        libraryModel: MediaLibraryModel(),
+        galleryVM: GalleryViewModel(),
+        duplicatesVM: DuplicatesViewModel(),
+        processingInputFolder: nil,
+        onSendToProcessing: { _ in },
+        onOpenBeforeAfter: { _ in }
+    )
+    .frame(width: 780, height: 580)
 }

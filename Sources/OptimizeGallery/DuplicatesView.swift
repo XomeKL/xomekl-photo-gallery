@@ -337,7 +337,7 @@ private struct DuplicateItemCard: View {
                         .font(.caption)
                     }
                     .buttonStyle(.borderless)
-                    .foregroundStyle(isKept ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isKept ? DesignTokens.accent : Color.secondary)
                 }
 
                 Spacer()
@@ -354,11 +354,21 @@ private struct DuplicateItemCard: View {
         }
         .padding(8)
         .background(
-            RoundedRectangle(cornerRadius: 8)
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.md)
                 .stroke(
-                    isKept ? Color.accentColor : Color.secondary.opacity(0.25),
+                    isKept ? DesignTokens.accent : DesignTokens.hairline,
                     lineWidth: isKept ? 2 : 1
                 )
         )
     }
+}
+
+#Preview {
+    DuplicatesView(
+        libraryModel: MediaLibraryModel(),
+        vm: DuplicatesViewModel(),
+        trashService: TrashService()
+    )
+    .padding()
+    .frame(width: 760, height: 540)
 }

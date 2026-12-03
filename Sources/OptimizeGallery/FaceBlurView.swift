@@ -115,3 +115,13 @@ struct FaceBlurView: View {
         }
     }
 }
+
+#Preview {
+    FaceBlurView(
+        vm: FaceBlurViewModel(),
+        libraryModel: MediaLibraryModel(),
+        onOpenHelp: { _ in }
+    )
+    .padding()
+    .frame(width: 760, height: 540)
+}

@@ -626,8 +626,7 @@ struct ContentView: View {
     @ViewBuilder
     private var summarySection: some View {
         if let summary = vm.summary {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     HStack {
                         Image(systemName: summary.wasCancelled ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                             .foregroundStyle(summary.wasCancelled ? .orange : .green)
@@ -730,8 +729,8 @@ struct ContentView: View {
                         .frame(maxHeight: 90)
                     }
                 }
-                .padding(6)
-            }
+                .padding(DesignTokens.Space.md)
+                .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.lg))
         }
     }
 

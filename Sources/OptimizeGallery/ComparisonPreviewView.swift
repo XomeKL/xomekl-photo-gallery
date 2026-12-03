@@ -189,3 +189,13 @@ private struct SplitComparisonCanvas: View {
         }
     }
 }
+
+#Preview {
+    ComparisonPreviewView(
+        vm: ComparisonPreviewViewModel(),
+        libraryModel: MediaLibraryModel(),
+        onOpenHelp: { _ in }
+    )
+    .padding()
+    .frame(width: 760, height: 540)
+}
