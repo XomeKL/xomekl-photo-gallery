@@ -92,7 +92,7 @@ struct ToolsTab: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 410)
+                .frame(minWidth: 360, idealWidth: 420)
             }
 
             switch toolsHubVM.selectedTool {

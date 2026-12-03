@@ -505,7 +505,7 @@ public final class MediaProcessor {
         let encodedSize = fileSize(at: tempURL)
         let isMP4 = item.url.pathExtension.lowercased() == "mp4"
 
-        if settings.preserveMetadata && settings.avoidBloatingSameFormat && isMP4 && hasDimensions && !didResize && encodedSize >= item.fileSize {
+        if settings.preserveMetadata && !settings.stripGPSOnly && settings.avoidBloatingSameFormat && isMP4 && hasDimensions && !didResize && encodedSize >= item.fileSize {
             if FileManager.default.fileExists(atPath: destURL.path) {
                 try FileManager.default.removeItem(at: destURL)
             }
@@ -617,6 +617,13 @@ public final class MediaProcessor {
             isoFormatter.timeZone = TimeZone(secondsFromGMT: 0)
             let creationStr = isoFormatter.string(from: captureDate)
             args += ["-metadata", "creation_time=\(creationStr)"]
+            if settings.stripGPSOnly {
+                args += [
+                    "-metadata", "location=",
+                    "-metadata", "location-eng=",
+                    "-metadata", "com.apple.quicktime.location.ISO6709="
+                ]
+            }
         }
 
         args += [

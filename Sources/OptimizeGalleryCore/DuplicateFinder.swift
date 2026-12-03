@@ -426,8 +426,9 @@ public enum DuplicateFinder {
                 return lhs.url.lastPathComponent < rhs.url.lastPathComponent
             }
             let kind = matchKinds[root] ?? defaultKind
+            let prefix = isSimilarOnly ? "sim:" : "dup:"
             groups.append(DuplicateGroup(
-                id: keep.id,
+                id: prefix + keep.id,
                 items: sortedItems,
                 recommendedKeepID: keep.id,
                 matchKind: kind,

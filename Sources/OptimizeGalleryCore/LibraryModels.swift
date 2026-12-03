@@ -186,10 +186,9 @@ public struct MediaLibraryItem: Identifiable, Codable, Equatable, Sendable {
         var result: [Float] = []
         result.reserveCapacity(count)
         data.withUnsafeBytes { raw in
-            let bytes = raw.bindMemory(to: UInt32.self)
             for idx in 0..<count {
-                let pattern = UInt32(littleEndian: bytes[idx])
-                result.append(Float(bitPattern: pattern))
+                let pattern = raw.loadUnaligned(fromByteOffset: idx * stride, as: UInt32.self)
+                result.append(Float(bitPattern: UInt32(littleEndian: pattern)))
             }
         }
         return result

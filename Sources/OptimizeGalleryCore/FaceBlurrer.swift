@@ -56,7 +56,6 @@ public enum FaceBlurrer {
                 width: box.size.width * width,
                 height: box.size.height * height
             )
-            // Expand slightly so hair/chin edges are covered cleanly.
             return rect.insetBy(dx: -rect.width * 0.1, dy: -rect.height * 0.1)
                 .intersection(CGRect(x: 0, y: 0, width: width, height: height))
         }.filter { !$0.isEmpty }
@@ -117,16 +116,20 @@ public enum FaceBlurrer {
         blurRadius: Double = 24.0
     ) throws -> FaceBlurResult {
         guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              let rawCGImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw FaceBlurError.imageLoadFailed(sourceURL.lastPathComponent)
         }
 
-        let faces = detectFaceRects(in: cgImage)
+        let props = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
+        let orientationRaw = (props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
+        let orientedCGImage = applyOrientationIfNeeded(rawCGImage, orientationRaw: orientationRaw)
+
+        let faces = detectFaceRects(in: orientedCGImage)
         let outputCG: CGImage
         if faces.isEmpty {
-            outputCG = cgImage
+            outputCG = orientedCGImage
         } else {
-            guard let rendered = blurRegions(faces, in: cgImage, blurRadius: blurRadius) else {
+            guard let rendered = blurRegions(faces, in: orientedCGImage, blurRadius: blurRadius) else {
                 throw FaceBlurError.blurRenderFailed(sourceURL.lastPathComponent)
             }
             outputCG = rendered
@@ -138,10 +141,16 @@ public enum FaceBlurrer {
             throw FaceBlurError.writeFailed(outURL.lastPathComponent)
         }
 
-        var props = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
-        props[kCGImageDestinationLossyCompressionQuality] = 0.92
-        CGImageDestinationAddImage(dest, outputCG, props as CFDictionary)
+        var outProps = props
+        outProps[kCGImagePropertyOrientation] = 1
+        if var tiff = outProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+            tiff[kCGImagePropertyTIFFOrientation] = 1
+            outProps[kCGImagePropertyTIFFDictionary] = tiff
+        }
+        outProps[kCGImageDestinationLossyCompressionQuality] = 0.92
+        CGImageDestinationAddImage(dest, outputCG, outProps as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
+            try? FileManager.default.removeItem(at: outURL)
             throw FaceBlurError.writeFailed(outURL.lastPathComponent)
         }
 
@@ -150,5 +159,18 @@ public enum FaceBlurrer {
             facesCount: faces.count,
             pixelSize: PixelSize(width: outputCG.width, height: outputCG.height)
         )
+    }
+
+    private static func applyOrientationIfNeeded(_ cgImage: CGImage, orientationRaw: UInt32) -> CGImage {
+        guard orientationRaw != 1,
+              let cgOrientation = CGImagePropertyOrientation(rawValue: orientationRaw) else {
+            return cgImage
+        }
+        let orientedCI = CIImage(cgImage: cgImage).oriented(cgOrientation)
+        let normalizedExtent = CGRect(origin: .zero, size: orientedCI.extent.size)
+        let translated = orientedCI.transformed(
+            by: CGAffineTransform(translationX: -orientedCI.extent.origin.x, y: -orientedCI.extent.origin.y)
+        )
+        return ciContext.createCGImage(translated, from: normalizedExtent) ?? cgImage
     }
 }

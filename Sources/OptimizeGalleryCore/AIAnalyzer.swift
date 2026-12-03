@@ -118,12 +118,15 @@ public enum AIAnalyzer {
                 return nil
             }
             let count = observation.elementCount
-            guard count > 0, observation.data.count >= count * MemoryLayout<Float>.size else {
+            let byteCount = count * MemoryLayout<Float>.size
+            guard count > 0, observation.data.count >= byteCount else {
                 return nil
             }
-            return observation.data.withUnsafeBytes { raw in
-                Array(raw.bindMemory(to: Float.self).prefix(count))
+            var floats = [Float](repeating: 0, count: count)
+            _ = floats.withUnsafeMutableBytes { dst in
+                observation.data.copyBytes(to: dst, count: byteCount)
             }
+            return floats
         }()
 
         let sceneLabels: [SceneLabel]? = classifyRequest.results?
@@ -337,11 +340,23 @@ public enum AIAnalyzer {
     }
 
     private static func extractVideoFrame(from sourceURL: URL, to destURL: URL, ffmpegPath: String) async -> Bool {
+        if await runFFmpegFrameExtract(from: sourceURL, to: destURL, seekSeconds: "1", ffmpegPath: ffmpegPath) {
+            return true
+        }
+        return await runFFmpegFrameExtract(from: sourceURL, to: destURL, seekSeconds: "0", ffmpegPath: ffmpegPath)
+    }
+
+    private static func runFFmpegFrameExtract(
+        from sourceURL: URL,
+        to destURL: URL,
+        seekSeconds: String,
+        ffmpegPath: String
+    ) async -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: ffmpegPath)
         process.arguments = [
             "-y",
-            "-ss", "1",
+            "-ss", seekSeconds,
             "-i", sourceURL.path,
             "-frames:v", "1",
             "-q:v", "4",
@@ -356,6 +371,7 @@ public enum AIAnalyzer {
             while process.isRunning {
                 if Task.isCancelled {
                     process.terminate()
+                    process.waitUntilExit()
                     return false
                 }
                 try await Task.sleep(nanoseconds: 25_000_000)

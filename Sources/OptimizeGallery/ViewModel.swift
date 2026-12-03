@@ -76,6 +76,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
     private var currentTask: Task<Void, Never>?
     private var activeTracker: ActiveProcessTracker?
     private var collisionContinuation: CheckedContinuation<ServerCollisionResolution, Never>?
+    private var scanRunID: UInt64 = 0
+    private var cachedSizeHistory: [String: CompressionStats] = [:]
 
     private static let byteFormatter: ByteCountFormatter = {
         let f = ByteCountFormatter()
@@ -99,6 +101,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
         if loaded != nil && defaults.data(forKey: Self.settingsKey) == nil {
             saveSettings()
         }
+        self.cachedSizeHistory = Self.loadSizeHistoryFromDefaults()
         refreshServerStatus()
     }
 
@@ -121,7 +124,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
     var estimatedOutputSummaryText: String? {
         guard let scan = cachedScan, scan.totalBytes > 0 else { return nil }
-        let history = loadSizeHistory()[settings.preset.rawValue]
+        let history = cachedSizeHistory[settings.preset.rawValue]
         let estimated = SizeEstimator.estimateOutputBytes(
             inputBytes: scan.totalBytes,
             settings: settings,
@@ -274,12 +277,14 @@ final class GalleryOptimizerViewModel: ObservableObject {
         }
 
         isScanning = true
+        scanRunID &+= 1
+        let currentScanID = scanRunID
         let excludedOut = outputFolder
         Task {
             let scan = await Task.detached(priority: .userInitiated) {
                 MediaProcessor.scanInput(at: url, excluding: excludedOut)
             }.value
-            guard self.inputFolder == url else { return }
+            guard self.inputFolder == url, self.scanRunID == currentScanID else { return }
             self.cachedScan = scan
             self.isScanning = false
 
@@ -295,7 +300,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
     }
 
     func setSelectedLibraryItems(_ selected: [MediaLibraryItem], rootFolder: URL?) {
-        guard !selected.isEmpty else { return }
+        guard !isProcessing, !selected.isEmpty else { return }
+        scanRunID &+= 1
         let rootURL = rootFolder ?? selected[0].url.deletingLastPathComponent()
         inputFolder = rootURL
         summary = nil
@@ -861,7 +867,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
         }
     }
 
-    private func loadSizeHistory() -> [String: CompressionStats] {
+    private static func loadSizeHistoryFromDefaults() -> [String: CompressionStats] {
         guard let data = UserDefaults.standard.data(forKey: Self.sizeHistoryKey),
               let decoded = try? JSONDecoder().decode([String: CompressionStats].self, from: data) else {
             return [:]
@@ -870,14 +876,13 @@ final class GalleryOptimizerViewModel: ObservableObject {
     }
 
     private func recordSizeHistory(preset: CompressionPreset, bytesBefore: Int64, bytesAfter: Int64) {
-        var history = loadSizeHistory()
-        let current = history[preset.rawValue] ?? CompressionStats()
-        history[preset.rawValue] = SizeEstimator.recordingRun(
+        let current = cachedSizeHistory[preset.rawValue] ?? CompressionStats()
+        cachedSizeHistory[preset.rawValue] = SizeEstimator.recordingRun(
             stats: current,
             bytesBefore: bytesBefore,
             bytesAfter: bytesAfter
         )
-        if let encoded = try? JSONEncoder().encode(history) {
+        if let encoded = try? JSONEncoder().encode(cachedSizeHistory) {
             UserDefaults.standard.set(encoded, forKey: Self.sizeHistoryKey)
         }
     }

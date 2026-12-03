@@ -47,14 +47,16 @@ final class TrashService: ObservableObject {
         let batch = lastBatch
         guard !batch.isEmpty else { return [] }
 
-        do {
-            let restored = try await Self.restoreFiles(batch)
-            lastBatch = []
-            return restored
-        } catch {
-            lastError = error.localizedDescription
-            throw error
+        let outcome = await Task.detached(priority: .userInitiated) {
+            Self.restoreFiles(batch)
+        }.value
+
+        lastBatch = outcome.remaining
+        if let err = outcome.error {
+            lastError = err.localizedDescription
+            throw err
         }
+        return outcome.restored
     }
 
     private nonisolated static func recycleOnBackground(urls: [URL]) async throws -> [TrashedFile] {
@@ -76,19 +78,24 @@ final class TrashService: ObservableObject {
         }
     }
 
-    private nonisolated static func restoreFiles(_ batch: [TrashedFile]) async throws -> [URL] {
+    private nonisolated static func restoreFiles(_ batch: [TrashedFile]) -> (restored: [URL], remaining: [TrashedFile], error: Error?) {
         let fm = FileManager.default
         var restored: [URL] = []
         restored.reserveCapacity(batch.count)
 
-        for entry in batch {
-            let parentDir = entry.originalURL.deletingLastPathComponent()
-            if !fm.fileExists(atPath: parentDir.path) {
-                try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        for (idx, entry) in batch.enumerated() {
+            do {
+                let parentDir = entry.originalURL.deletingLastPathComponent()
+                if !fm.fileExists(atPath: parentDir.path) {
+                    try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                }
+                try fm.moveItem(at: entry.trashedURL, to: entry.originalURL)
+                restored.append(entry.originalURL)
+            } catch {
+                let remaining = Array(batch.dropFirst(idx))
+                return (restored, remaining, error)
             }
-            try fm.moveItem(at: entry.trashedURL, to: entry.originalURL)
-            restored.append(entry.originalURL)
         }
-        return restored
+        return (restored, [], nil)
     }
 }

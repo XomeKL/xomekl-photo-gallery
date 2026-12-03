@@ -110,6 +110,19 @@ struct OptimizeGalleryTestRunner {
 
             try await testSlideshowDuration(tempRoot: tempRoot)
 
+            try await testSlideshowSinglePhotoAndEmptyError(tempRoot: tempRoot)
+
+            try await testStripGPSOnlyBloatGuardDoesNotKeepOriginal(tempRoot: tempRoot)
+            print("PASS: testStripGPSOnlyBloatGuardDoesNotKeepOriginal")
+
+            try testFaceBlurPortraitOrientation(tempRoot: tempRoot)
+            print("PASS: testFaceBlurPortraitOrientation")
+
+            try await testHTMLGalleryWithVideoPlaceholder(tempRoot: tempRoot)
+            print("PASS: testHTMLGalleryWithVideoPlaceholder")
+
+            try await testThumbnailCacheVideoAndStaleInvalidation(tempRoot: tempRoot)
+
             print("ALL_TESTS_PASSED")
         } catch {
             fputs("TEST_FAILED: \(error.localizedDescription)\n", stderr)
@@ -1339,6 +1352,163 @@ struct OptimizeGalleryTestRunner {
         let actualDuration = meta.videoInfo?.durationSeconds ?? 0
         try check(actualDuration >= 3.8, "Expected ffprobe duration >= 3.8s, got \(actualDuration)")
         print("PASS: testSlideshowDuration (duration=\(String(format: "%.2f", actualDuration))s)")
+    }
+
+    static func testSlideshowSinglePhotoAndEmptyError(tempRoot: URL) async throws {
+        let dir = tempRoot.appendingPathComponent("slideshow_edge_case", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let now = Date()
+        let videoOnly = [
+            MediaLibraryItem(id: "v1", url: dir.appendingPathComponent("clip.mp4"), kind: .video, fileSize: 100, modifiedAt: now, captureDate: now, dateSource: .videoTag)
+        ]
+
+        var threwNoPhotos = false
+        do {
+            _ = try await SlideshowExporter.export(items: videoOnly, to: dir.appendingPathComponent("empty.mp4"))
+        } catch SlideshowExportError.noPhotosProvided {
+            threwNoPhotos = true
+        } catch SlideshowExportError.ffmpegNotFound {
+            print("SKIP: testSlideshowSinglePhotoAndEmptyError (ffmpeg not found)")
+            return
+        }
+        try check(threwNoPhotos, "Expected noPhotosProvided when only video items are passed")
+
+        guard let ffmpeg = MediaProcessor.findExecutable(named: "ffmpeg"),
+              let ffprobe = MediaProcessor.findExecutable(named: "ffprobe") else {
+            print("SKIP: testSlideshowSinglePhotoAndEmptyError (ffmpeg/ffprobe not found)")
+            return
+        }
+
+        let img1 = dir.appendingPathComponent("single.jpg")
+        saveCGImage(makePatternCGImage(width: 640, height: 480, horizontalStripes: true), to: img1, utType: "public.jpeg" as CFString, quality: 0.9)
+        let singlePhoto = MediaLibraryItem(id: "p1", url: img1, kind: .photo, fileSize: 1000, modifiedAt: now, captureDate: now, dateSource: .exif)
+        let outURL = dir.appendingPathComponent("single.mp4")
+
+        let res = try await SlideshowExporter.export(
+            items: [singlePhoto, videoOnly[0]],
+            to: outURL,
+            secondsPerPhoto: 2.0,
+            resolution: PixelSize(width: 640, height: 480),
+            ffmpegPath: ffmpeg
+        )
+        try check(res.photoCount == 1, "Expected 1 photo in slideshow")
+        let meta = await MetadataExtractor.captureDateAndVideoInfo(
+            for: MediaItem(url: outURL, relativeSubfolder: "", kind: .video, fileSize: 1),
+            ffprobePath: ffprobe
+        )
+        let dur = meta.videoInfo?.durationSeconds ?? 0
+        try check(dur >= 1.9, "Expected single-photo slideshow duration >= 1.9s, got \(dur)")
+        print("PASS: testSlideshowSinglePhotoAndEmptyError (duration=\(String(format: "%.2f", dur))s)")
+    }
+
+    static func testStripGPSOnlyBloatGuardDoesNotKeepOriginal(tempRoot: URL) async throws {
+        let dir = tempRoot.appendingPathComponent("strip_gps_bloat", isDirectory: true)
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let srcURL = dir.appendingPathComponent("small_with_gps.jpg")
+        createTestJPEG(at: srcURL, width: 400, height: 300, orientation: 1, exifDate: "2024:06:15 10:20:30")
+
+        // Re-encode at higher quality (95) so encodedSize >= originalSize, triggering bloat-guard check.
+        var settings = ProcessingSettings()
+        settings.preserveMetadata = true
+        settings.stripGPSOnly = true
+        settings.avoidBloatingSameFormat = true
+        settings.photoFormat = .jpeg
+        settings.photoMaxDimension = .original
+        settings.photoQuality = 95
+
+        let item = MediaItem(
+            url: srcURL,
+            relativeSubfolder: "",
+            kind: .photo,
+            fileSize: (try? srcURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        )
+        let destURL = outDir.appendingPathComponent("out.jpg")
+        let outcome = try await MediaProcessor.processPreparedItem(
+            item,
+            destURL: destURL,
+            captureDate: Date(),
+            videoInfo: nil,
+            settings: settings,
+            ffmpegPath: nil,
+            tracker: ActiveProcessTracker()
+        )
+        try check(!outcome.keptOriginal, "Expected bloat-guard NOT to keep original when stripGPSOnly is enabled")
+        let props = imageProperties(at: destURL)
+        try check(props[kCGImagePropertyGPSDictionary] == nil, "Expected GPS stripped even when quality >= source")
+    }
+
+    static func testFaceBlurPortraitOrientation(tempRoot: URL) throws {
+        let dir = tempRoot.appendingPathComponent("blur_portrait", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let srcURL = dir.appendingPathComponent("portrait_rot6.jpg")
+        createTestJPEG(at: srcURL, width: 400, height: 300, orientation: 6, exifDate: "2024:06:15 10:20:30")
+
+        let result = try FaceBlurrer.blurFaces(at: srcURL, blurRadius: 20)
+        try check(result.pixelSize == PixelSize(width: 300, height: 400), "Expected oriented 300x400 output, got \(result.pixelSize)")
+    }
+
+    static func testHTMLGalleryWithVideoPlaceholder(tempRoot: URL) async throws {
+        let dir = tempRoot.appendingPathComponent("html_video_case", isDirectory: true)
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        let cacheDir = dir.appendingPathComponent("cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let now = Date()
+        let fakeVideo = dir.appendingPathComponent("missing_clip.mp4")
+        try Data("not-a-real-video".utf8).write(to: fakeVideo)
+        let items = [
+            MediaLibraryItem(id: "vid1", url: fakeVideo, kind: .video, fileSize: 16, modifiedAt: now, captureDate: now, dateSource: .fileDate)
+        ]
+
+        let thumbCache = ThumbnailCache(cacheDirectory: cacheDir, ffmpegPath: nil)
+        let res = try await HTMLGalleryExporter.export(items: items, to: outDir, thumbnailCache: thumbCache)
+        let html = try String(contentsOf: res.indexURL, encoding: .utf8)
+        try check(html.contains("<div class=\"placeholder\">Видео</div>"), "Expected video placeholder in HTML when thumbnail unavailable")
+    }
+
+    static func testThumbnailCacheVideoAndStaleInvalidation(tempRoot: URL) async throws {
+        let dir = tempRoot.appendingPathComponent("thumb_stale", isDirectory: true)
+        let cacheDir = tempRoot.appendingPathComponent("thumb_stale_cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let photoURL = dir.appendingPathComponent("mutable.png")
+        createPatternPNG(at: photoURL, width: 400, height: 400, horizontalStripes: true)
+        let t1 = Date().addingTimeInterval(-100)
+        let cache = ThumbnailCache(cacheDirectory: cacheDir)
+        let item1 = MediaLibraryItem(id: "m1", url: photoURL, kind: .photo, fileSize: 100, modifiedAt: t1, captureDate: t1, dateSource: .fileDate)
+        let thumb1 = await cache.thumbnail(for: item1)
+        try check(thumb1 != nil, "Expected initial thumbnail")
+        let firstMtime = (try? thumb1!.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+
+        // Simulate file modified in the future relative to cached thumbnail.
+        let futureMtime = firstMtime.addingTimeInterval(60)
+        let item2 = MediaLibraryItem(id: "m1", url: photoURL, kind: .photo, fileSize: 100, modifiedAt: futureMtime, captureDate: futureMtime, dateSource: .fileDate)
+        let thumb2 = await cache.thumbnail(for: item2)
+        try check(thumb2 != nil, "Expected regenerated thumbnail on newer modifiedAt")
+
+        guard let ffmpeg = MediaProcessor.findExecutable(named: "ffmpeg") else {
+            print("SKIP: testThumbnailCacheVideoAndStaleInvalidation video part (ffmpeg not found)")
+            return
+        }
+        let img = dir.appendingPathComponent("frame.jpg")
+        saveCGImage(makePatternCGImage(width: 320, height: 240, horizontalStripes: true), to: img, utType: "public.jpeg" as CFString, quality: 0.9)
+        let vidURL = dir.appendingPathComponent("short.mp4")
+        let slideRes = try await SlideshowExporter.export(
+            items: [MediaLibraryItem(id: "f1", url: img, kind: .photo, fileSize: 100, modifiedAt: t1, captureDate: t1, dateSource: .exif)],
+            to: vidURL,
+            secondsPerPhoto: 2.0,
+            resolution: PixelSize(width: 320, height: 240),
+            ffmpegPath: ffmpeg
+        )
+        let vidItem = MediaLibraryItem(id: "v_thumb", url: slideRes.outputURL, kind: .video, fileSize: 100, modifiedAt: t1, captureDate: t1, dateSource: .videoTag)
+        let vidThumb = await cache.thumbnail(for: vidItem)
+        try check(vidThumb != nil && FileManager.default.fileExists(atPath: vidThumb!.path), "Expected video thumbnail generated via ffmpeg")
+        print("PASS: testThumbnailCacheVideoAndStaleInvalidation")
     }
 
     private static func makePatternCGImage(width: Int, height: Int, horizontalStripes: Bool) -> CGImage {

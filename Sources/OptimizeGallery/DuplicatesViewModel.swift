@@ -163,14 +163,14 @@ final class DuplicatesViewModel: ObservableObject {
         loadingThumbnailIDs.insert(item.id)
 
         let cache = thumbnailCache
-        Task { [weak self] in
+        Task.detached(priority: .utility) {
             let thumbURL = await cache.thumbnail(for: item)
-            let image = thumbURL.flatMap { NSImage(contentsOf: $0) }
-            await MainActor.run {
+            let cg = thumbURL.flatMap { ComparisonPreview.loadDisplayCGImage(at: $0, maxDimension: ThumbnailCache.maxPixelSize) }
+            await MainActor.run { [weak self] in
                 guard let vm = self else { return }
                 vm.loadingThumbnailIDs.remove(item.id)
-                if let image {
-                    vm.thumbnails[item.id] = image
+                if let cg {
+                    vm.thumbnails[item.id] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 }
             }
         }

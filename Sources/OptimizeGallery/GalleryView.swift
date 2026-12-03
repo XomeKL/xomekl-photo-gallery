@@ -23,18 +23,22 @@ struct GalleryView: View {
     }
 
     var body: some View {
+        let currentFiltered = filteredItems
         VStack(alignment: .leading, spacing: 12) {
             headerSection
-            sourceControlsSection
+            sourceControlsSection(filteredCount: currentFiltered.count)
             if !libraryModel.items.isEmpty {
                 filterBarSection
-                selectionBarSection
+                selectionBarSection(filtered: currentFiltered)
             }
-            contentSection
+            contentSection(filtered: currentFiltered)
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(NSColor.windowBackgroundColor))
+        .onChange(of: libraryModel.items.count) { _, _ in
+            galleryVM.pruneSelection(validIDs: Set(libraryModel.items.map(\.id)))
+        }
         .popover(item: $galleryVM.activeHelpTopic) { topic in
             VStack(alignment: .leading, spacing: 8) {
                 Text(topic.title)
@@ -84,10 +88,11 @@ struct GalleryView: View {
             }
             .buttonStyle(.borderless)
             .help("Справка по галерее и карте")
+            .accessibilityLabel("Справка по галерее и карте")
         }
     }
 
-    private var sourceControlsSection: some View {
+    private func sourceControlsSection(filteredCount: Int) -> some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
@@ -146,7 +151,7 @@ struct GalleryView: View {
                     let photoCount = libraryModel.items.filter { $0.kind == .photo }.count
                     let videoCount = libraryModel.items.count - photoCount
                     let gpsCount = libraryModel.items.filter { MediaLibraryIndexer.hasReliableGPS($0) }.count
-                    Text("Всего: \(libraryModel.items.count) (фото: \(photoCount), видео: \(videoCount), GPS: \(gpsCount)) • показано: \(filteredItems.count)")
+                    Text("Всего: \(libraryModel.items.count) (фото: \(photoCount), видео: \(videoCount), GPS: \(gpsCount)) • показано: \(filteredCount)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -212,12 +217,12 @@ struct GalleryView: View {
         }
     }
 
-    private var selectionBarSection: some View {
+    private func selectionBarSection(filtered: [MediaLibraryItem]) -> some View {
         HStack(spacing: 10) {
-            Button("Выбрать все (\(filteredItems.count))") {
-                galleryVM.selectAll(filteredItems)
+            Button("Выбрать все (\(filtered.count))") {
+                galleryVM.selectAll(filtered)
             }
-            .disabled(filteredItems.isEmpty)
+            .disabled(filtered.isEmpty)
 
             Button("Снять") {
                 galleryVM.deselectAll()
@@ -237,7 +242,7 @@ struct GalleryView: View {
     }
 
     @ViewBuilder
-    private var contentSection: some View {
+    private func contentSection(filtered: [MediaLibraryItem]) -> some View {
         if libraryModel.items.isEmpty && !libraryModel.isIndexing {
             VStack(spacing: 8) {
                 Spacer()
@@ -255,17 +260,17 @@ struct GalleryView: View {
         } else {
             switch galleryVM.viewMode {
             case .grid:
-                gridView
+                gridView(filtered: filtered)
             case .map:
-                mapView
+                mapView(filtered: filtered)
             }
         }
     }
 
-    private var gridView: some View {
+    private func gridView(filtered: [MediaLibraryItem]) -> some View {
         ScrollView {
             LazyVGrid(columns: Self.gridColumns, spacing: 10) {
-                ForEach(filteredItems) { item in
+                ForEach(filtered) { item in
                     GalleryTileView(
                         item: item,
                         thumbnail: galleryVM.thumbnails[item.id],
@@ -283,8 +288,8 @@ struct GalleryView: View {
         }
     }
 
-    private var mapView: some View {
-        let clusters = galleryVM.geoClusters(from: filteredItems)
+    private func mapView(filtered: [MediaLibraryItem]) -> some View {
+        let clusters = galleryVM.geoClusters(from: filtered)
         return ZStack(alignment: .topLeading) {
             if clusters.isEmpty {
                 VStack(spacing: 8) {
@@ -416,6 +421,8 @@ private struct GalleryTileView: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(item.url.lastPathComponent)
+        .accessibilityValue(isSelected ? "Выбран" : "Не выбран")
     }
 
     private func formatDuration(_ seconds: Double) -> String {

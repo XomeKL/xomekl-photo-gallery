@@ -85,6 +85,7 @@ struct DuplicatesView: View {
                     }
                     .buttonStyle(.borderless)
                     .help("Справка по поиску дубликатов")
+                    .accessibilityLabel("Справка по поиску дубликатов")
                 }
 
                 if vm.isScanning, let progress = vm.progress {
@@ -347,6 +348,7 @@ private struct DuplicateItemCard: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Показать в Finder")
+                .accessibilityLabel("Показать \(item.url.lastPathComponent) в Finder")
             }
         }
         .padding(8)

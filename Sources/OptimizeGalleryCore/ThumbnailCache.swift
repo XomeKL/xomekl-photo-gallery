@@ -60,14 +60,10 @@ public actor ThumbnailCache {
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
         let dest = thumbnailURL(for: item.url)
 
-        if FileManager.default.fileExists(atPath: dest.path) {
-            touchFile(at: dest)
-            return dest
-        }
-
         let ok = await Self.ensureThumbnail(for: item, in: cacheDirectory, ffmpegPath: ffmpegPath)
         guard ok else { return nil }
 
+        touchFile(at: dest)
         enforceLRULimit()
         return dest
     }
@@ -133,7 +129,11 @@ public actor ThumbnailCache {
     ) async -> Bool {
         let dest = thumbnailURL(for: item.url, in: directory)
         if FileManager.default.fileExists(atPath: dest.path) {
-            return true
+            let thumbMtime = (try? dest.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date.distantPast
+            if thumbMtime >= item.modifiedAt {
+                return true
+            }
+            try? FileManager.default.removeItem(at: dest)
         }
         return await generateThumbnail(
             from: item.url,

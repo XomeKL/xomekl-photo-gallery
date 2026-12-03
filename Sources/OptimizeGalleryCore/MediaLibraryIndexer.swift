@@ -48,11 +48,16 @@ public enum MediaLibraryIndexer {
         let data = try encoder.encode(items)
 
         let tmpURL = dirURL.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
-        try data.write(to: tmpURL, options: .atomic)
-        if FileManager.default.fileExists(atPath: fileURL.path) {
-            _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmpURL)
-        } else {
-            try FileManager.default.moveItem(at: tmpURL, to: fileURL)
+        do {
+            try data.write(to: tmpURL, options: .atomic)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmpURL)
+            } else {
+                try FileManager.default.moveItem(at: tmpURL, to: fileURL)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw error
         }
     }
 
@@ -104,7 +109,9 @@ public enum MediaLibraryIndexer {
                 newlyIndexed += 1
 
                 if newlyIndexed % checkpointInterval == 0 {
-                    try? saveIndex(result, for: rootURL, cacheDirectory: cacheDirectory)
+                    let processedIDs = Set(result.map(\.id))
+                    let remainingCached = existingItems.filter { !processedIDs.contains($0.id) }
+                    try? saveIndex(result + remainingCached, for: rootURL, cacheDirectory: cacheDirectory)
                 }
             }
 

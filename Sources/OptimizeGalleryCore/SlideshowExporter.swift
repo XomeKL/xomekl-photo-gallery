@@ -29,6 +29,28 @@ public struct SlideshowResult: Sendable {
     }
 }
 
+private final class SlideshowStderrCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    func append(_ chunk: Data) {
+        lock.lock()
+        // Keep bounded tail (64 KB) for error diagnostics without unbounded growth.
+        data.append(chunk)
+        if data.count > 65_536 {
+            data = data.suffix(65_536)
+        }
+        lock.unlock()
+    }
+
+    func text() -> String {
+        lock.lock()
+        let copy = data
+        lock.unlock()
+        return String(data: copy, encoding: .utf8) ?? ""
+    }
+}
+
 public enum SlideshowExporter {
     public static let minimumSecondsPerPhoto: Double = 2.0
     public static let fadeDuration: Double = 0.5
@@ -117,19 +139,37 @@ public enum SlideshowExporter {
         let stderrPipe = Pipe()
         process.standardError = stderrPipe
 
+        let stderrCollector = SlideshowStderrCollector()
+        stderrPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if !chunk.isEmpty {
+                stderrCollector.append(chunk)
+            }
+        }
+
+        defer {
+            stderrPipe.fileHandleForReading.readabilityHandler = nil
+        }
+
         try process.run()
         while process.isRunning {
             if Task.isCancelled {
                 process.terminate()
+                process.waitUntilExit()
+                try? FileManager.default.removeItem(at: outputURL)
                 throw CancellationError()
             }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
 
+        if let remaining = try? stderrPipe.fileHandleForReading.readToEnd(), !remaining.isEmpty {
+            stderrCollector.append(remaining)
+        }
+
         guard process.terminationStatus == 0 else {
-            let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            let errText = String(data: errData, encoding: .utf8) ?? "exit \(process.terminationStatus)"
-            throw SlideshowExportError.exportFailed(errText)
+            try? FileManager.default.removeItem(at: outputURL)
+            let errText = stderrCollector.text()
+            throw SlideshowExportError.exportFailed(errText.isEmpty ? "exit \(process.terminationStatus)" : errText)
         }
 
         return SlideshowResult(

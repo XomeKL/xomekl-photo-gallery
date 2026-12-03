@@ -86,16 +86,20 @@ final class GalleryViewModel: ObservableObject {
         loadingIDs.insert(item.id)
 
         let cache = thumbnailCache
-        Task { [weak self] in
+        Task.detached(priority: .utility) {
             let url = await cache.thumbnail(for: item)
-            let img = url.flatMap { NSImage(contentsOf: $0) }
-            await MainActor.run {
+            let cg = url.flatMap { ComparisonPreview.loadDisplayCGImage(at: $0, maxDimension: ThumbnailCache.maxPixelSize) }
+            await MainActor.run { [weak self] in
                 guard let vm = self else { return }
                 vm.loadingIDs.remove(item.id)
-                if let img {
-                    vm.thumbnails[item.id] = img
+                if let cg {
+                    vm.thumbnails[item.id] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 }
             }
         }
+    }
+
+    func pruneSelection(validIDs: Set<String>) {
+        selectedIDs = selectedIDs.intersection(validIDs)
     }
 }

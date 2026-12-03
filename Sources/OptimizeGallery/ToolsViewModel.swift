@@ -40,6 +40,8 @@ final class ComparisonPreviewViewModel: ObservableObject {
     private var renderRunID: UInt64 = 0
 
     func loadImage(at url: URL) {
+        debounceTask?.cancel()
+        debounceTask = nil
         sourceURL = url
         error = nil
         renderRunID &+= 1
@@ -55,6 +57,12 @@ final class ComparisonPreviewViewModel: ObservableObject {
 
             guard let vm = self, vm.renderRunID == currentRunID else { return }
             guard let cg = loaded.0 else {
+                vm.cachedCGImage = nil
+                vm.originalImage = nil
+                vm.compressedImage = nil
+                vm.originalFileBytes = 0
+                vm.compressedBytes = 0
+                vm.pixelSize = nil
                 vm.error = "Не удалось загрузить изображение."
                 vm.isRendering = false
                 return
@@ -114,21 +122,29 @@ final class FaceBlurViewModel: ObservableObject {
     @Published private(set) var previewImage: NSImage?
     @Published var error: String?
 
+    private var runID: UInt64 = 0
+
     func selectImage(at url: URL) {
+        runID &+= 1
+        let currentRunID = runID
         sourceURL = url
         lastResult = nil
         error = nil
+        isProcessing = false
+
         Task { [weak self] in
             let cg = await Task.detached(priority: .userInitiated) {
                 ComparisonPreview.loadDisplayCGImage(at: url, maxDimension: 900)
             }.value
-            guard let vm = self, vm.sourceURL == url else { return }
+            guard let vm = self, vm.runID == currentRunID, vm.sourceURL == url else { return }
             vm.previewImage = cg.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
         }
     }
 
     func runBlur() async {
-        guard let sourceURL else { return }
+        guard let sourceURL, !isProcessing else { return }
+        runID &+= 1
+        let currentRunID = runID
         isProcessing = true
         error = nil
         let radius = blurRadius
@@ -140,12 +156,14 @@ final class FaceBlurViewModel: ObservableObject {
             let blurredCG = await Task.detached(priority: .userInitiated) {
                 ComparisonPreview.loadDisplayCGImage(at: result.outputURL, maxDimension: 900)
             }.value
+            guard runID == currentRunID, self.sourceURL == sourceURL else { return }
             self.lastResult = result
             if let blurredCG {
                 self.previewImage = NSImage(cgImage: blurredCG, size: NSSize(width: blurredCG.width, height: blurredCG.height))
             }
             self.isProcessing = false
         } catch {
+            guard runID == currentRunID else { return }
             self.error = error.localizedDescription
             self.isProcessing = false
         }
@@ -161,20 +179,36 @@ final class ExportToolsViewModel: ObservableObject {
     @Published private(set) var lastSlideshowResult: SlideshowResult?
     @Published var error: String?
 
+    private var htmlTask: Task<Void, Never>?
     private var slideshowTask: Task<Void, Never>?
+    private var htmlRunID: UInt64 = 0
+    private var slideshowRunID: UInt64 = 0
 
     func exportHTML(items: [MediaLibraryItem], to directory: URL) async {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !isExportingHTML else { return }
+        htmlTask?.cancel()
+        htmlRunID &+= 1
+        let currentRunID = htmlRunID
         isExportingHTML = true
         error = nil
-        do {
-            let result = try await HTMLGalleryExporter.export(items: items, to: directory)
-            lastHTMLResult = result
-            isExportingHTML = false
-        } catch {
-            self.error = error.localizedDescription
-            isExportingHTML = false
+
+        let task = Task { [weak self] in
+            do {
+                let result = try await HTMLGalleryExporter.export(items: items, to: directory)
+                guard !Task.isCancelled, let vm = self, vm.htmlRunID == currentRunID else { return }
+                vm.lastHTMLResult = result
+                vm.isExportingHTML = false
+            } catch is CancellationError {
+                guard let vm = self, vm.htmlRunID == currentRunID else { return }
+                vm.isExportingHTML = false
+            } catch {
+                guard let vm = self, vm.htmlRunID == currentRunID else { return }
+                vm.error = error.localizedDescription
+                vm.isExportingHTML = false
+            }
         }
+        htmlTask = task
+        await task.value
     }
 
     func exportSlideshow(items: [MediaLibraryItem], to fileURL: URL) async {
@@ -184,6 +218,8 @@ final class ExportToolsViewModel: ObservableObject {
             return
         }
         slideshowTask?.cancel()
+        slideshowRunID &+= 1
+        let currentRunID = slideshowRunID
         isExportingSlideshow = true
         error = nil
         let duration = secondsPerPhoto
@@ -195,14 +231,16 @@ final class ExportToolsViewModel: ObservableObject {
                     to: fileURL,
                     secondsPerPhoto: duration
                 )
-                guard !Task.isCancelled, let vm = self else { return }
+                guard !Task.isCancelled, let vm = self, vm.slideshowRunID == currentRunID else { return }
                 vm.lastSlideshowResult = result
                 vm.isExportingSlideshow = false
             } catch is CancellationError {
-                self?.isExportingSlideshow = false
+                guard let vm = self, vm.slideshowRunID == currentRunID else { return }
+                vm.isExportingSlideshow = false
             } catch {
-                self?.error = error.localizedDescription
-                self?.isExportingSlideshow = false
+                guard let vm = self, vm.slideshowRunID == currentRunID else { return }
+                vm.error = error.localizedDescription
+                vm.isExportingSlideshow = false
             }
         }
         slideshowTask = task
@@ -210,6 +248,7 @@ final class ExportToolsViewModel: ObservableObject {
     }
 
     func cancelSlideshow() {
+        slideshowRunID &+= 1
         slideshowTask?.cancel()
         slideshowTask = nil
         isExportingSlideshow = false
