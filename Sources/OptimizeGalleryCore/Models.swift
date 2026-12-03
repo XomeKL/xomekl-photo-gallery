@@ -226,6 +226,7 @@ public struct ProcessingSettings: Codable, Equatable, Sendable {
     public var preserveHDR: Bool = true
     public var namingPreset: NamingPreset = .dateMinute
     public var folderStructure: FolderStructureMode = .flatten
+    public var separateNoExifDateFolder: Bool = false
     public var preserveMetadata: Bool = true
     public var stripGPSOnly: Bool = false
     public var avoidBloatingSameFormat: Bool = true
@@ -251,6 +252,7 @@ public struct ProcessingSettings: Codable, Equatable, Sendable {
         preserveHDR = try c.decodeIfPresent(Bool.self, forKey: .preserveHDR) ?? defaults.preserveHDR
         namingPreset = try c.decodeIfPresent(NamingPreset.self, forKey: .namingPreset) ?? defaults.namingPreset
         folderStructure = try c.decodeIfPresent(FolderStructureMode.self, forKey: .folderStructure) ?? defaults.folderStructure
+        separateNoExifDateFolder = try c.decodeIfPresent(Bool.self, forKey: .separateNoExifDateFolder) ?? defaults.separateNoExifDateFolder
         preserveMetadata = try c.decodeIfPresent(Bool.self, forKey: .preserveMetadata) ?? defaults.preserveMetadata
         stripGPSOnly = try c.decodeIfPresent(Bool.self, forKey: .stripGPSOnly) ?? defaults.stripGPSOnly
         avoidBloatingSameFormat = try c.decodeIfPresent(Bool.self, forKey: .avoidBloatingSameFormat) ?? defaults.avoidBloatingSameFormat

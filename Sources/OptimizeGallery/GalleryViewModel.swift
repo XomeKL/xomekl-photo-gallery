@@ -32,6 +32,8 @@ final class GalleryViewModel: ObservableObject {
 
     private let thumbnailCache = ThumbnailCache()
     private var loadingIDs = Set<String>()
+    private var thumbnailBuffer: [String: NSImage] = [:]
+    private var thumbnailFlushTask: Task<Void, Never>?
 
     var currentFilter: LibraryFilter {
         LibraryFilter(
@@ -82,7 +84,7 @@ final class GalleryViewModel: ObservableObject {
     }
 
     func loadThumbnailIfNeeded(for item: MediaLibraryItem) {
-        guard thumbnails[item.id] == nil, !loadingIDs.contains(item.id) else { return }
+        guard thumbnails[item.id] == nil, thumbnailBuffer[item.id] == nil, !loadingIDs.contains(item.id) else { return }
         loadingIDs.insert(item.id)
 
         let cache = thumbnailCache
@@ -93,9 +95,31 @@ final class GalleryViewModel: ObservableObject {
                 guard let vm = self else { return }
                 vm.loadingIDs.remove(item.id)
                 if let cg {
-                    vm.thumbnails[item.id] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    vm.stageThumbnail(
+                        NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)),
+                        for: item.id
+                    )
                 }
             }
+        }
+    }
+
+    /// Publishes thumbnails in small batches. One `@Published` write per decoded
+    /// thumbnail would invalidate every grid tile (each scroll-in triggered a full
+    /// grid body re-evaluation), which shows up as stuttering while scrolling.
+    private func stageThumbnail(_ image: NSImage, for id: String) {
+        thumbnailBuffer[id] = image
+        guard thumbnailFlushTask == nil else { return }
+        thumbnailFlushTask = Task { @MainActor [weak self] in
+            let finished = (try? await Task.sleep(nanoseconds: 100_000_000)) != nil
+            guard let self else { return }
+            self.thumbnailFlushTask = nil
+            guard finished, !self.thumbnailBuffer.isEmpty else { return }
+            let batch = self.thumbnailBuffer
+            self.thumbnailBuffer.removeAll(keepingCapacity: true)
+            var merged = self.thumbnails
+            merged.merge(batch) { _, new in new }
+            self.thumbnails = merged
         }
     }
 

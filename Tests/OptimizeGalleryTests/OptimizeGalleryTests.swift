@@ -80,6 +80,10 @@ struct OptimizeGalleryTestRunner {
             print("PASS: testBatchVsDiskCollisionDetection")
             record(.passed)
 
+            try testSeparateNoExifDateFolder(tempRoot: tempRoot)
+            print("PASS: testSeparateNoExifDateFolder")
+            record(.passed)
+
             try testSettingsDecodeIfPresentBackwardCompatibility()
             print("PASS: testSettingsDecodeIfPresentBackwardCompatibility")
             record(.passed)
@@ -745,6 +749,51 @@ struct OptimizeGalleryTestRunner {
 
         let renamed = allocator.reserveUniqueOnDiskURL(for: first.url)
         try check(renamed.lastPathComponent == "20261203_011903_1.jpg", "Rename should skip _0 already reserved in batch and pick _1")
+    }
+
+    static func testSeparateNoExifDateFolder(tempRoot: URL) throws {
+        let root = tempRoot.appendingPathComponent("case_no_exif_folder", isDirectory: true)
+        let outDir = root.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let item = MediaItem(
+            url: root.appendingPathComponent("photo.jpg"),
+            relativeSubfolder: "",
+            kind: .photo,
+            fileSize: 100
+        )
+        let date = Date(timeIntervalSince1970: 1_796_303_894) // 2026-12-03
+
+        var settings = ProcessingSettings()
+        settings.folderStructure = .byYear
+        settings.separateNoExifDateFolder = true
+
+        let allocator = OutputNameAllocator()
+        let (noDateURL, _) = try MediaProcessor.allocateBatchDestination(
+            for: item,
+            captureDate: date,
+            usedFileDateFallback: true,
+            outputRoot: outDir,
+            settings: settings,
+            allocator: allocator
+        )
+        try check(
+            noDateURL.deletingLastPathComponent().lastPathComponent == "_no_date",
+            "Fallback date with separateNoExifDateFolder=true should go to _no_date"
+        )
+
+        let (exifURL, _) = try MediaProcessor.allocateBatchDestination(
+            for: item,
+            captureDate: date,
+            usedFileDateFallback: false,
+            outputRoot: outDir,
+            settings: settings,
+            allocator: allocator
+        )
+        try check(
+            exifURL.deletingLastPathComponent().lastPathComponent == "2026",
+            "EXIF date should still go to year folder"
+        )
     }
 
     static func testSettingsDecodeIfPresentBackwardCompatibility() throws {

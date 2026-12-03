@@ -261,20 +261,11 @@ struct GalleryView: View {
         ScrollView {
             LazyVGrid(columns: Self.gridColumns, spacing: 10) {
                 ForEach(filtered) { item in
-                    GalleryTileView(
+                    GalleryTileHostView(
                         item: item,
-                        thumbnail: galleryVM.thumbnails[item.id],
-                        isSelected: galleryVM.selectedIDs.contains(item.id),
-                        onToggleSelect: {
-                            galleryVM.toggleSelection(for: item.id)
-                        },
-                        onOpenBeforeAfter: item.kind == .photo ? {
-                            onOpenBeforeAfter(item.url)
-                        } : nil
+                        galleryVM: galleryVM,
+                        onOpenBeforeAfter: onOpenBeforeAfter
                     )
-                    .onAppear {
-                        galleryVM.loadThumbnailIfNeeded(for: item)
-                    }
                 }
             }
             .padding(.vertical, 4)
@@ -337,6 +328,33 @@ struct GalleryView: View {
         panel.prompt = "Выбрать"
         if panel.runModal() == .OK, let url = panel.url {
             Task { await libraryModel.index(root: url) }
+        }
+    }
+}
+
+/// Subscribes to the gallery view model for a single tile. Keeping the
+/// `@ObservedObject` boundary here means a new thumbnail or a selection toggle
+/// only re-renders the affected tile(s) instead of invalidating every tile in
+/// the lazy grid.
+private struct GalleryTileHostView: View {
+    let item: MediaLibraryItem
+    @ObservedObject var galleryVM: GalleryViewModel
+    let onOpenBeforeAfter: (URL) -> Void
+
+    var body: some View {
+        GalleryTileView(
+            item: item,
+            thumbnail: galleryVM.thumbnails[item.id],
+            isSelected: galleryVM.selectedIDs.contains(item.id),
+            onToggleSelect: {
+                galleryVM.toggleSelection(for: item.id)
+            },
+            onOpenBeforeAfter: item.kind == .photo ? {
+                onOpenBeforeAfter(item.url)
+            } : nil
+        )
+        .onAppear {
+            galleryVM.loadThumbnailIfNeeded(for: item)
         }
     }
 }
@@ -419,7 +437,7 @@ private struct GalleryTileView: View {
                     }
                     Spacer()
                     if let duration = item.duration {
-                        Text(formatDuration(duration))
+                        Text(Self.formatDuration(duration))
                     }
                 }
                 .font(.caption2)
@@ -446,7 +464,7 @@ private struct GalleryTileView: View {
         .accessibilityValue(isSelected ? "Выбран" : "Не выбран")
     }
 
-    private func formatDuration(_ seconds: Double) -> String {
+    private static func formatDuration(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d", total / 60, total % 60)
     }

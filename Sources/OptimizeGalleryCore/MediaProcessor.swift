@@ -257,6 +257,7 @@ public final class MediaProcessor {
     public static func allocateBatchDestination(
         for item: MediaItem,
         captureDate: Date,
+        usedFileDateFallback: Bool = false,
         outputRoot: URL,
         settings: ProcessingSettings,
         allocator: OutputNameAllocator
@@ -269,11 +270,16 @@ public final class MediaProcessor {
             baseName = MetadataExtractor.formatDate(captureDate, preset: settings.namingPreset)
         }
 
-        let relSubfolder = MetadataExtractor.subfolderPath(
-            for: captureDate,
-            originalSubfolder: item.relativeSubfolder,
-            mode: settings.folderStructure
-        )
+        let relSubfolder: String
+        if usedFileDateFallback && settings.separateNoExifDateFolder {
+            relSubfolder = "_no_date"
+        } else {
+            relSubfolder = MetadataExtractor.subfolderPath(
+                for: captureDate,
+                originalSubfolder: item.relativeSubfolder,
+                mode: settings.folderStructure
+            )
+        }
         let destExt: String
         if settings.preset == .noCompression {
             destExt = item.url.pathExtension.lowercased()
@@ -297,6 +303,7 @@ public final class MediaProcessor {
     public static func allocateDestination(
         for item: MediaItem,
         captureDate: Date,
+        usedFileDateFallback: Bool = false,
         outputRoot: URL,
         settings: ProcessingSettings,
         allocator: OutputNameAllocator
@@ -304,6 +311,7 @@ public final class MediaProcessor {
         let (batchURL, existsOnDisk) = try allocateBatchDestination(
             for: item,
             captureDate: captureDate,
+            usedFileDateFallback: usedFileDateFallback,
             outputRoot: outputRoot,
             settings: settings,
             allocator: allocator

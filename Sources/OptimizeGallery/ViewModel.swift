@@ -19,6 +19,82 @@ private struct ProcessedOutputRecord {
     let fileSize: Int64
 }
 
+/// Limits how often background progress callbacks are turned into `@Published`
+/// changes. Every publish re-evaluates the whole main-thread SwiftUI tree, so
+/// unthrottled callbacks (ffmpeg emits a line every few ms, the copy loop once
+/// per MB) keep the UI permanently busy and make the app feel laggy.
+private final class ProgressUICoalescer: @unchecked Sendable {
+    private let interval: TimeInterval
+    private let lock = NSLock()
+    private var lastCall = Date.distantPast
+    private var pending = false
+    private var flushScheduled = false
+    private var accumulatedBytes: Int64 = 0
+
+    /// Sum of `addBytes` deltas since the previous applied update.
+    var value: Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return accumulatedBytes
+    }
+
+    init(minInterval: TimeInterval) {
+        self.interval = minInterval
+    }
+
+    /// Runs `apply` on the main actor now if the minimum interval elapsed,
+    /// otherwise once at the end of the current window so no final value is lost.
+    func submit(_ apply: @escaping @MainActor () -> Void) {
+        let now = Date()
+        lock.lock()
+        let canRunNow = now.timeIntervalSince(lastCall) >= interval
+        if canRunNow {
+            lastCall = now
+        }
+        lock.unlock()
+
+        if canRunNow {
+            Task { @MainActor(unsafe) in apply() }
+            return
+        }
+
+        lock.lock()
+        let shouldSchedule = !pending && !flushScheduled
+        pending = true
+        if shouldSchedule { flushScheduled = true }
+        lock.unlock()
+
+        guard shouldSchedule else { return }
+        Task { @MainActor(unsafe) [weak self] in
+            guard let self else { return }
+            let delay = max(0, interval - Date().timeIntervalSince(self.lastCall))
+            var finished = true
+            if delay > 0 {
+                finished = (try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))) != nil
+            }
+            if self.consumePendingFlush() && finished { apply() }
+        }
+    }
+
+    private func consumePendingFlush() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let hasPending = pending
+        pending = false
+        flushScheduled = false
+        lastCall = Date()
+        return hasPending
+    }
+
+    /// Adds a byte delta (callable from any thread) and schedules an update.
+    func accumulate(_ delta: Int64, apply: @escaping @MainActor () -> Void) {
+        lock.lock()
+        accumulatedBytes += delta
+        lock.unlock()
+        submit(apply)
+    }
+}
+
 enum ServerFolderStatus: Equatable {
     case empty
     case exists
@@ -40,8 +116,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
     @Published var outputFolder: URL?
     @Published var settings: ProcessingSettings {
         didSet {
-            saveSettings()
-            refreshServerStatus()
+            guard settings != oldValue else { return }
+            scheduleSettingsEffects()
         }
     }
 
@@ -78,6 +154,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
     private let journalStore = JobJournalStore()
     private var journalFlushCounter = 0
+    private var settingsEffectsTask: Task<Void, Never>?
 
     private var cachedScan: FolderScanResult?
     private var currentTask: Task<Void, Never>?
@@ -640,6 +717,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         let (batchURL, existsOnDisk) = try MediaProcessor.allocateBatchDestination(
                             for: item,
                             captureDate: meta.date,
+                            usedFileDateFallback: meta.usedFileDateFallback,
                             outputRoot: outputURL,
                             settings: capturedSettings,
                             allocator: allocator
@@ -788,6 +866,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
             var outputRecords: [ProcessedOutputRecord] = []
             outputRecords.reserveCapacity(preparedItems.count)
+
+            let videoProgressUI = ProgressUICoalescer(minInterval: 0.08)
 
             var remainingPrepared: [PreparedMediaItem] = []
             remainingPrepared.reserveCapacity(preparedItems.count)
@@ -944,8 +1024,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         tracker: tracker,
                         runID: runID,
                         onVideoProgress: { fraction in
-                            Task { @MainActor in
-                                guard self.isProcessing, self.phase == .processingMedia else { return }
+                            videoProgressUI.submit { [weak self] in
+                                guard let self, self.isProcessing, self.phase == .processingMedia else { return }
                                 self.currentVideoFraction = fraction
                                 let pct = Int((fraction * 100).rounded())
                                 self.currentFileStatus = "Сжатие видео (\(pct)%)"
@@ -1032,6 +1112,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
                 let serverRootPath = serverRoot.standardizedFileURL.path
                 let uploadStartTime = Date()
+                let uploadProgressUI = ProgressUICoalescer(minInterval: 0.1)
                 var allPolicy: ServerCollisionAllPolicy?
                 switch capturedSettings.serverCollisionMode {
                 case .ask:
@@ -1121,9 +1202,12 @@ final class GalleryOptimizerViewModel: ObservableObject {
                             tracker: tracker,
                             runID: runID,
                             onBytesDelta: { delta in
-                                Task { @MainActor in
-                                    guard self.isProcessing, self.phase == .uploadingToServer else { return }
-                                    self.uploadCopiedBytes += delta
+                                // Runs once per copied MB on a background thread. Accumulate
+                                // without touching @Published state, then publish the sum at
+                                // a UI-friendly rate instead of re-rendering the view per chunk.
+                                uploadProgressUI.accumulate(delta) { [weak self] in
+                                    guard let self, self.isProcessing, self.phase == .uploadingToServer else { return }
+                                    self.uploadCopiedBytes = uploadProgressUI.value
                                     let elapsed = max(0.2, Date().timeIntervalSince(uploadStartTime))
                                     self.uploadSpeedBytesPerSec = Double(self.uploadCopiedBytes) / elapsed
                                 }
@@ -1271,6 +1355,21 @@ final class GalleryOptimizerViewModel: ObservableObject {
     private func saveSettings() {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: Self.settingsKey)
+        }
+    }
+
+    /// Coalesces the work triggered by changing settings. Typing a path or dragging
+    /// a slider would otherwise encode JSON to UserDefaults and run synchronous
+    /// `FileManager` probes (possibly on a network volume) for every single tick.
+    private func scheduleSettingsEffects() {
+        settingsEffectsTask?.cancel()
+        settingsEffectsTask = Task { @MainActor [weak self] in
+            let finished = (try? await Task.sleep(nanoseconds: 350_000_000)) != nil
+            guard let self else { return }
+            self.settingsEffectsTask = nil
+            guard finished else { return }
+            self.saveSettings()
+            self.refreshServerStatus()
         }
     }
 }

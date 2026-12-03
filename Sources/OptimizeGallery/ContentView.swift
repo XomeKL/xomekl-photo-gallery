@@ -255,6 +255,10 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                Toggle("Файлы без даты съёмки в отдельную папку (_no_date)", isOn: $vm.settings.separateNoExifDateFolder)
+                    .disabled(vm.isProcessing)
+                    .font(.subheadline)
+
                 HStack(spacing: DesignTokens.Space.md) {
                     Toggle("Сохранять метаданные (EXIF, GPS)", isOn: $vm.settings.preserveMetadata)
                         .disabled(vm.isProcessing || vm.settings.preset == .noCompression)
@@ -825,36 +829,7 @@ struct ContentView: View {
     }
 
     private func helpButton(for topic: HelpTopic) -> some View {
-        Button {
-            vm.activeHelpTopic = (vm.activeHelpTopic == topic) ? nil : topic
-        } label: {
-            Image(systemName: "questionmark.circle")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .buttonStyle(.plain)
-        .help(topic.title)
-        .popover(
-            isPresented: Binding(
-                get: { vm.activeHelpTopic == topic },
-                set: { isOpen in
-                    if !isOpen && vm.activeHelpTopic == topic {
-                        vm.activeHelpTopic = nil
-                    }
-                }
-            ),
-            arrowEdge: .bottom
-        ) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(topic.title)
-                    .font(.headline)
-                Text(topic.bodyText)
-                    .font(.subheadline)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(14)
-            .frame(width: 360, alignment: .leading)
-        }
+        HelpButton(topic: topic, activeTopic: $vm.activeHelpTopic)
     }
 
     private func statItem(title: String, value: String) -> some View {
@@ -900,6 +875,48 @@ struct ContentView: View {
             }
         }
         return true
+    }
+}
+
+/// Small leaf view for a help question mark. Keeping it separate from
+/// `ContentView` means the popover presentation binding does not tie every help
+/// button's popover to the whole settings screen.
+private struct HelpButton: View {
+    let topic: HelpTopic
+    @Binding var activeTopic: HelpTopic?
+
+    var body: some View {
+        Button {
+            activeTopic = (activeTopic == topic) ? nil : topic
+        } label: {
+            Image(systemName: "questionmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .help(topic.title)
+        .popover(isPresented: isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(topic.title)
+                    .font(.headline)
+                Text(topic.bodyText)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(width: 360, alignment: .leading)
+        }
+    }
+
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { activeTopic == topic },
+            set: { isOpen in
+                if !isOpen && activeTopic == topic {
+                    activeTopic = nil
+                }
+            }
+        )
     }
 }
 
