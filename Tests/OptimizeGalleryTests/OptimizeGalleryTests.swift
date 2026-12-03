@@ -91,6 +91,25 @@ struct OptimizeGalleryTestRunner {
             try testGPSCentroidAndLocationClustering(tempRoot: tempRoot)
             print("PASS: testGPSCentroidAndLocationClustering")
 
+            try await testStripGPSOnlyKeepsExif(tempRoot: tempRoot)
+            print("PASS: testStripGPSOnlyKeepsExif")
+
+            try testSizeEstimateClamps()
+            print("PASS: testSizeEstimateClamps")
+
+            try testPreviewShrinksAtQ85(tempRoot: tempRoot)
+            print("PASS: testPreviewShrinksAtQ85")
+
+            try testFaceBlurKeepsDimensions(tempRoot: tempRoot)
+            print("PASS: testFaceBlurKeepsDimensions")
+
+            testVisionFaceDetectSmokeOrSkip()
+
+            try await testHTMLGalleryContainsAllItems(tempRoot: tempRoot)
+            print("PASS: testHTMLGalleryContainsAllItems")
+
+            try await testSlideshowDuration(tempRoot: tempRoot)
+
             print("ALL_TESTS_PASSED")
         } catch {
             fputs("TEST_FAILED: \(error.localizedDescription)\n", stderr)
@@ -1144,6 +1163,182 @@ struct OptimizeGalleryTestRunner {
         let clusters = MediaLibraryIndexer.clusterByLocation(items, gridDegrees: 0.05)
         try check(clusters.count == 2, "Expected 2 geo clusters, got \(clusters.count)")
         try check(clusters[0].items.count == 2, "Expected largest cluster to have 2 items")
+    }
+
+    static func testStripGPSOnlyKeepsExif(tempRoot: URL) async throws {
+        let dir = tempRoot.appendingPathComponent("strip_gps_case", isDirectory: true)
+        let outDir = dir.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let srcURL = dir.appendingPathComponent("with_gps.jpg")
+        createTestJPEG(at: srcURL, width: 400, height: 300, orientation: 1, exifDate: "2024:06:15 10:20:30")
+        let srcProps = imageProperties(at: srcURL)
+        try check(srcProps[kCGImagePropertyGPSDictionary] != nil, "Source JPEG should have GPS")
+
+        var settings = ProcessingSettings()
+        settings.preserveMetadata = true
+        settings.stripGPSOnly = true
+        settings.photoFormat = .jpeg
+        settings.photoMaxDimension = .original
+        settings.photoQuality = 80
+
+        let item = MediaItem(
+            url: srcURL,
+            relativeSubfolder: "",
+            kind: .photo,
+            fileSize: (try? srcURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        )
+        let destURL = outDir.appendingPathComponent("stripped.jpg")
+        let tracker = ActiveProcessTracker()
+        _ = try await MediaProcessor.processPreparedItem(
+            item,
+            destURL: destURL,
+            captureDate: Date(),
+            videoInfo: nil,
+            settings: settings,
+            ffmpegPath: nil,
+            tracker: tracker
+        )
+
+        let destProps = imageProperties(at: destURL)
+        try check(destProps[kCGImagePropertyGPSDictionary] == nil, "Expected GPS dictionary to be stripped")
+        let exif = destProps[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        try check(exif?[kCGImagePropertyExifDateTimeOriginal] as? String == "2024:06:15 10:20:30", "Expected EXIF DateTimeOriginal to be preserved")
+    }
+
+    static func testSizeEstimateClamps() throws {
+        var settings = ProcessingSettings()
+        settings.preset = .balanced
+
+        let tooSmallHistory = CompressionStats(sampleCount: 5, totalBytesBefore: 10_000, totalBytesAfter: 10) // ratio 0.001 < 0.05
+        let estMin = SizeEstimator.estimateOutputBytes(inputBytes: 1_000_000, settings: settings, history: tooSmallHistory)
+        try check(estMin == 50_000, "Expected estimate clamped to minRatio 5% (50_000), got \(estMin)")
+
+        let tooLargeHistory = CompressionStats(sampleCount: 5, totalBytesBefore: 10_000, totalBytesAfter: 25_000) // ratio 2.5 > 1.0
+        let estMax = SizeEstimator.estimateOutputBytes(inputBytes: 1_000_000, settings: settings, history: tooLargeHistory)
+        try check(estMax == 1_000_000, "Expected estimate clamped to maxRatio 100% (1_000_000), got \(estMax)")
+
+        let fallback = SizeEstimator.estimateOutputBytes(inputBytes: 1_000_000, settings: settings, history: nil)
+        try check(fallback == 420_000, "Expected default balanced ratio 0.42 (420_000), got \(fallback)")
+
+        settings.preset = .noCompression
+        let noComp = SizeEstimator.estimateOutputBytes(inputBytes: 1_000_000, settings: settings, history: tooSmallHistory)
+        try check(noComp == 1_000_000, "Expected noCompression to estimate 100%, got \(noComp)")
+    }
+
+    static func testPreviewShrinksAtQ85(tempRoot: URL) throws {
+        let dir = tempRoot.appendingPathComponent("preview_case", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let pngURL = dir.appendingPathComponent("sample.png")
+        let cg = makePatternCGImage(width: 800, height: 600, horizontalStripes: true)
+        saveCGImage(cg, to: pngURL, utType: "public.png" as CFString, quality: nil)
+
+        let q95 = ComparisonPreview.generatePreview(for: pngURL, maxDimension: 800, quality: 95, format: .jpeg)
+        let q85 = ComparisonPreview.generatePreview(for: pngURL, maxDimension: 800, quality: 85, format: .jpeg)
+        let q60 = ComparisonPreview.generatePreview(for: pngURL, maxDimension: 800, quality: 60, format: .jpeg)
+
+        try check(q95 != nil && q85 != nil && q60 != nil, "Expected valid in-memory previews")
+        try check(q85!.compressedBytes < q95!.compressedBytes, "Expected q85 (\(q85!.compressedBytes)) < q95 (\(q95!.compressedBytes))")
+        try check(q60!.compressedBytes < q85!.compressedBytes, "Expected q60 (\(q60!.compressedBytes)) < q85 (\(q85!.compressedBytes))")
+    }
+
+    static func testFaceBlurKeepsDimensions(tempRoot: URL) throws {
+        let dir = tempRoot.appendingPathComponent("blur_case", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let cg = makePatternCGImage(width: 640, height: 480, horizontalStripes: true)
+        let blurredCG = FaceBlurrer.blurRegions([CGRect(x: 100, y: 100, width: 180, height: 180)], in: cg, blurRadius: 20)
+        try check(blurredCG != nil, "Expected blurRegions to produce CGImage")
+        try check(blurredCG!.width == 640 && blurredCG!.height == 480, "Expected blurred dimensions 640x480")
+
+        let srcURL = dir.appendingPathComponent("portrait.jpg")
+        saveCGImage(cg, to: srcURL, utType: "public.jpeg" as CFString, quality: 0.9)
+        let result = try FaceBlurrer.blurFaces(at: srcURL, blurRadius: 20)
+        try check(FileManager.default.fileExists(atPath: result.outputURL.path), "Expected _blurred file on disk")
+        try check(result.outputURL.lastPathComponent == "portrait_blurred.jpg", "Expected portrait_blurred.jpg")
+        try check(result.pixelSize == PixelSize(width: 640, height: 480), "Expected preserved 640x480 size")
+        try check(!HelpTopic.comparisonPreview.title.isEmpty && !HelpTopic.faceBlur.title.isEmpty, "Expected E1/E3 HelpTopics")
+    }
+
+    static func testVisionFaceDetectSmokeOrSkip() {
+        let cg = makePatternCGImage(width: 320, height: 320, horizontalStripes: false)
+        let rects = FaceBlurrer.detectFaceRects(in: cg)
+        if rects.isEmpty {
+            print("SKIP: testVisionFaceDetectSmokeOrSkip (no synthetic faces detected / runtime fallback)")
+        } else {
+            print("PASS: testVisionFaceDetectSmokeOrSkip (rects=\(rects.count))")
+        }
+    }
+
+    static func testHTMLGalleryContainsAllItems(tempRoot: URL) async throws {
+        let root = tempRoot.appendingPathComponent("html_case", isDirectory: true)
+        let mediaDir = root.appendingPathComponent("media", isDirectory: true)
+        let cacheDir = root.appendingPathComponent("cache", isDirectory: true)
+        let htmlOut = root.appendingPathComponent("export_html", isDirectory: true)
+        try FileManager.default.createDirectory(at: mediaDir, withIntermediateDirectories: true)
+
+        let p1 = mediaDir.appendingPathComponent("sunset_&_sea.jpg")
+        let p2 = mediaDir.appendingPathComponent("mountain.png")
+        saveCGImage(makePatternCGImage(width: 400, height: 300, horizontalStripes: true), to: p1, utType: "public.jpeg" as CFString, quality: 0.9)
+        saveCGImage(makePatternCGImage(width: 400, height: 300, horizontalStripes: false), to: p2, utType: "public.png" as CFString, quality: nil)
+
+        let items = try await MediaLibraryIndexer.index(root: mediaDir, cacheDirectory: cacheDir).items
+        let thumbCache = ThumbnailCache(cacheDirectory: cacheDir)
+        let result = try await HTMLGalleryExporter.export(items: items, to: htmlOut, thumbnailCache: thumbCache)
+
+        try check(result.exportedCount == 2, "Expected 2 exported items, got \(result.exportedCount)")
+        try check(FileManager.default.fileExists(atPath: result.indexURL.path), "Expected index.html")
+        let html = try String(contentsOf: result.indexURL, encoding: .utf8)
+        try check(html.contains("sunset_&amp;_sea.jpg"), "Expected escaped filename in HTML")
+        try check(html.contains("mountain.png"), "Expected mountain.png in HTML")
+        try check(html.contains("loading=\"lazy\""), "Expected lazy loading attribute")
+        try check(!html.contains("http://") && !html.contains("https://"), "Expected offline HTML with no external URLs")
+        try check(!HelpTopic.exportTools.title.isEmpty, "Expected HelpTopic.exportTools")
+    }
+
+    static func testSlideshowDuration(tempRoot: URL) async throws {
+        try check(SlideshowExporter.clampedSecondsPerPhoto(0.5) >= 2.0, "Seconds per photo must be >= 2.0")
+
+        guard let ffmpeg = MediaProcessor.findExecutable(named: "ffmpeg"),
+              let ffprobe = MediaProcessor.findExecutable(named: "ffprobe") else {
+            print("SKIP: testSlideshowDuration (ffmpeg/ffprobe not found)")
+            return
+        }
+
+        let dir = tempRoot.appendingPathComponent("slideshow_case", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let img1 = dir.appendingPathComponent("slide1.jpg")
+        let img2 = dir.appendingPathComponent("slide2.jpg")
+        saveCGImage(makePatternCGImage(width: 640, height: 480, horizontalStripes: true), to: img1, utType: "public.jpeg" as CFString, quality: 0.9)
+        saveCGImage(makePatternCGImage(width: 640, height: 480, horizontalStripes: false), to: img2, utType: "public.jpeg" as CFString, quality: 0.9)
+
+        let now = Date()
+        let items = [
+            MediaLibraryItem(id: "s1", url: img1, kind: .photo, fileSize: 1000, modifiedAt: now, captureDate: now, dateSource: .exif),
+            MediaLibraryItem(id: "s2", url: img2, kind: .photo, fileSize: 1000, modifiedAt: now, captureDate: now, dateSource: .exif)
+        ]
+
+        let outVideo = dir.appendingPathComponent("slideshow.mp4")
+        let res = try await SlideshowExporter.export(
+            items: items,
+            to: outVideo,
+            secondsPerPhoto: 1.0, // should clamp to 2.0 -> total ~4.0s
+            resolution: PixelSize(width: 640, height: 480),
+            ffmpegPath: ffmpeg
+        )
+        try check(FileManager.default.fileExists(atPath: res.outputURL.path), "Expected slideshow.mp4")
+        try check(res.expectedDurationSeconds >= 4.0, "Expected >= 4.0s total duration for 2 slides")
+
+        let meta = await MetadataExtractor.captureDateAndVideoInfo(
+            for: MediaItem(url: outVideo, relativeSubfolder: "", kind: .video, fileSize: 1),
+            ffprobePath: ffprobe
+        )
+        let actualDuration = meta.videoInfo?.durationSeconds ?? 0
+        try check(actualDuration >= 3.8, "Expected ffprobe duration >= 3.8s, got \(actualDuration)")
+        print("PASS: testSlideshowDuration (duration=\(String(format: "%.2f", actualDuration))s)")
     }
 
     private static func makePatternCGImage(width: Int, height: Int, horizontalStripes: Bool) -> CGImage {

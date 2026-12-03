@@ -227,6 +227,7 @@ public struct ProcessingSettings: Codable, Equatable, Sendable {
     public var namingPreset: NamingPreset = .dateMinute
     public var folderStructure: FolderStructureMode = .flatten
     public var preserveMetadata: Bool = true
+    public var stripGPSOnly: Bool = false
     public var avoidBloatingSameFormat: Bool = true
     public var uploadToServerEnabled: Bool = false
     public var serverPath: String = "/Volumes/Files/Photo"
@@ -251,6 +252,7 @@ public struct ProcessingSettings: Codable, Equatable, Sendable {
         namingPreset = try c.decodeIfPresent(NamingPreset.self, forKey: .namingPreset) ?? defaults.namingPreset
         folderStructure = try c.decodeIfPresent(FolderStructureMode.self, forKey: .folderStructure) ?? defaults.folderStructure
         preserveMetadata = try c.decodeIfPresent(Bool.self, forKey: .preserveMetadata) ?? defaults.preserveMetadata
+        stripGPSOnly = try c.decodeIfPresent(Bool.self, forKey: .stripGPSOnly) ?? defaults.stripGPSOnly
         avoidBloatingSameFormat = try c.decodeIfPresent(Bool.self, forKey: .avoidBloatingSameFormat) ?? defaults.avoidBloatingSameFormat
         uploadToServerEnabled = try c.decodeIfPresent(Bool.self, forKey: .uploadToServerEnabled) ?? defaults.uploadToServerEnabled
         serverPath = try c.decodeIfPresent(String.self, forKey: .serverPath) ?? defaults.serverPath

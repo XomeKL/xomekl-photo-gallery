@@ -366,7 +366,7 @@ public final class MediaProcessor {
                 exif.removeValue(forKey: kCGImagePropertyOrientation)
                 destProps[kCGImagePropertyExifDictionary] = exif
             }
-            if let gps = props[kCGImagePropertyGPSDictionary] {
+            if !settings.stripGPSOnly, let gps = props[kCGImagePropertyGPSDictionary] {
                 destProps[kCGImagePropertyGPSDictionary] = gps
             }
             if var tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
@@ -389,7 +389,7 @@ public final class MediaProcessor {
         let sameFormat = (inputExt == settings.photoFormat.fileExtension) ||
             (inputExt == "jpeg" && settings.photoFormat == .jpeg)
 
-        if settings.preserveMetadata && settings.avoidBloatingSameFormat && sameFormat && !shouldResize && encodedSize >= item.fileSize {
+        if settings.preserveMetadata && !settings.stripGPSOnly && settings.avoidBloatingSameFormat && sameFormat && !shouldResize && encodedSize >= item.fileSize {
             if FileManager.default.fileExists(atPath: destURL.path) {
                 try FileManager.default.removeItem(at: destURL)
             }

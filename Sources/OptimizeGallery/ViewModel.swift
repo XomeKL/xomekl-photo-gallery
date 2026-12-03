@@ -29,6 +29,7 @@ enum ServerFolderStatus: Equatable {
 @MainActor
 final class GalleryOptimizerViewModel: ObservableObject {
     private static let settingsKey = "OptimizeGallery.ProcessingSettings"
+    private static let sizeHistoryKey = "OptimizeGallery.SizeHistory.v1"
     private static let legacySettingsKeys = [
         "OptimizeGallery.ProcessingSettings.v3",
         "OptimizeGallery.ProcessingSettings.v2"
@@ -116,6 +117,22 @@ final class GalleryOptimizerViewModel: ObservableObject {
             guard uploadTotalFiles > 0 else { return 0 }
             return min(max(Double(uploadProcessedFiles) / Double(uploadTotalFiles), 0), 1)
         }
+    }
+
+    var estimatedOutputSummaryText: String? {
+        guard let scan = cachedScan, scan.totalBytes > 0 else { return nil }
+        let history = loadSizeHistory()[settings.preset.rawValue]
+        let estimated = SizeEstimator.estimateOutputBytes(
+            inputBytes: scan.totalBytes,
+            settings: settings,
+            history: history
+        )
+        let sizeStr = Self.byteFormatter.string(fromByteCount: estimated)
+        if settings.preset == .noCompression {
+            return "Прогноз результата: ~\(sizeStr) (без сжатия)"
+        }
+        let savedPct = max(0, Int(((1.0 - Double(estimated) / Double(scan.totalBytes)) * 100.0).rounded()))
+        return "Прогноз результата: ~\(sizeStr) (экономия ~\(savedPct)%)"
     }
 
     var canStart: Bool {
@@ -830,9 +847,38 @@ final class GalleryOptimizerViewModel: ObservableObject {
             self.activeTracker = nil
             self.currentTask = nil
 
+            if !result.wasCancelled && result.bytesBefore > 0 && result.bytesAfter > 0 {
+                self.recordSizeHistory(
+                    preset: capturedSettings.preset,
+                    bytesBefore: result.bytesBefore,
+                    bytesAfter: result.bytesAfter
+                )
+            }
+
             if !result.wasCancelled {
                 NSSound(named: "Glass")?.play()
             }
+        }
+    }
+
+    private func loadSizeHistory() -> [String: CompressionStats] {
+        guard let data = UserDefaults.standard.data(forKey: Self.sizeHistoryKey),
+              let decoded = try? JSONDecoder().decode([String: CompressionStats].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func recordSizeHistory(preset: CompressionPreset, bytesBefore: Int64, bytesAfter: Int64) {
+        var history = loadSizeHistory()
+        let current = history[preset.rawValue] ?? CompressionStats()
+        history[preset.rawValue] = SizeEstimator.recordingRun(
+            stats: current,
+            bytesBefore: bytesBefore,
+            bytesAfter: bytesAfter
+        )
+        if let encoded = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(encoded, forKey: Self.sizeHistoryKey)
         }
     }
 

@@ -24,6 +24,10 @@ struct OptimizeGalleryApp: App {
     @StateObject private var galleryVM = GalleryViewModel()
     @StateObject private var duplicatesVM = DuplicatesViewModel()
     @StateObject private var trashService = TrashService()
+    @StateObject private var toolsHubVM = ToolsHubViewModel()
+    @StateObject private var comparisonVM = ComparisonPreviewViewModel()
+    @StateObject private var faceBlurVM = FaceBlurViewModel()
+    @StateObject private var exportToolsVM = ExportToolsViewModel()
 
     var body: some Scene {
         WindowGroup("Optimize Gallery") {
@@ -32,7 +36,11 @@ struct OptimizeGalleryApp: App {
                 libraryModel: libraryModel,
                 galleryVM: galleryVM,
                 duplicatesVM: duplicatesVM,
-                trashService: trashService
+                trashService: trashService,
+                toolsHubVM: toolsHubVM,
+                comparisonVM: comparisonVM,
+                faceBlurVM: faceBlurVM,
+                exportToolsVM: exportToolsVM
             )
         }
         .defaultSize(width: 900, height: 720)

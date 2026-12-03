@@ -8,6 +8,10 @@ struct RootView: View {
     @ObservedObject var galleryVM: GalleryViewModel
     @ObservedObject var duplicatesVM: DuplicatesViewModel
     @ObservedObject var trashService: TrashService
+    @ObservedObject var toolsHubVM: ToolsHubViewModel
+    @ObservedObject var comparisonVM: ComparisonPreviewViewModel
+    @ObservedObject var faceBlurVM: FaceBlurViewModel
+    @ObservedObject var exportToolsVM: ExportToolsViewModel
 
     var body: some View {
         TabView(selection: $libraryModel.selectedTab) {
@@ -35,7 +39,11 @@ struct RootView: View {
             ToolsTab(
                 libraryModel: libraryModel,
                 duplicatesVM: duplicatesVM,
-                trashService: trashService
+                trashService: trashService,
+                toolsHubVM: toolsHubVM,
+                comparisonVM: comparisonVM,
+                faceBlurVM: faceBlurVM,
+                exportToolsVM: exportToolsVM
             )
             .tabItem {
                 Label("Инструменты", systemImage: "wrench.and.screwdriver")
@@ -58,6 +66,10 @@ struct ToolsTab: View {
     @ObservedObject var libraryModel: MediaLibraryModel
     @ObservedObject var duplicatesVM: DuplicatesViewModel
     @ObservedObject var trashService: TrashService
+    @ObservedObject var toolsHubVM: ToolsHubViewModel
+    @ObservedObject var comparisonVM: ComparisonPreviewViewModel
+    @ObservedObject var faceBlurVM: FaceBlurViewModel
+    @ObservedObject var exportToolsVM: ExportToolsViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -66,23 +78,63 @@ struct ToolsTab: View {
                     .font(.system(size: 26))
                     .foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Инструменты: Дубликаты")
+                    Text("Инструменты")
                         .font(.title2.bold())
-                    Text("Поиск точных и визуальных дубликатов, безопасное удаление в корзину")
+                    Text("Дедупликация, визуальное сравнение, приватность и экспорт")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+
+                Picker("Инструмент", selection: $toolsHubVM.selectedTool) {
+                    ForEach(ToolSection.allCases) { section in
+                        Text(section.rawValue).tag(section)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 410)
             }
 
-            DuplicatesView(
-                libraryModel: libraryModel,
-                vm: duplicatesVM,
-                trashService: trashService
-            )
+            switch toolsHubVM.selectedTool {
+            case .duplicates:
+                DuplicatesView(
+                    libraryModel: libraryModel,
+                    vm: duplicatesVM,
+                    trashService: trashService
+                )
+            case .beforeAfter:
+                ComparisonPreviewView(
+                    vm: comparisonVM,
+                    libraryModel: libraryModel,
+                    onOpenHelp: { toolsHubVM.activeHelpTopic = $0 }
+                )
+            case .faceBlur:
+                FaceBlurView(
+                    vm: faceBlurVM,
+                    libraryModel: libraryModel,
+                    onOpenHelp: { toolsHubVM.activeHelpTopic = $0 }
+                )
+            case .export:
+                ExportToolsView(
+                    vm: exportToolsVM,
+                    libraryModel: libraryModel,
+                    onOpenHelp: { toolsHubVM.activeHelpTopic = $0 }
+                )
+            }
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(NSColor.windowBackgroundColor))
+        .popover(item: $toolsHubVM.activeHelpTopic) { topic in
+            VStack(alignment: .leading, spacing: 8) {
+                Text(topic.title)
+                    .font(.headline)
+                Text(topic.bodyText)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(width: 380)
+        }
     }
 }

@@ -102,6 +102,17 @@ struct ContentView: View {
                     .padding(.top, 2)
                 }
 
+                if let estimateText = vm.estimatedOutputSummaryText {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chart.line.downtrend.xyaxis")
+                            .foregroundStyle(.secondary)
+                        Text(estimateText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                }
+
                 if let msg = vm.validationMessage ?? vm.validationError {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -258,6 +269,10 @@ struct ContentView: View {
                     helpButton(for: .metadataAndBloat)
                 }
                 .font(.subheadline)
+
+                Toggle("Удалять только GPS (оставлять EXIF)", isOn: $vm.settings.stripGPSOnly)
+                    .disabled(vm.isProcessing || vm.settings.preset == .noCompression || !vm.settings.preserveMetadata)
+                    .font(.subheadline)
             }
             .padding(6)
         } label: {
