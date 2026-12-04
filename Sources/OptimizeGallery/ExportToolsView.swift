@@ -53,7 +53,7 @@ struct ExportToolsView: View {
                     Button(vm.isExportingHTML ? "Экспорт…" : "Экспортировать HTML-галерею…") {
                         chooseHTMLDirectory()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassButtonStyle(prominent: true)
                     .disabled(vm.isExportingHTML)
 
                     if let result = vm.lastHTMLResult {
@@ -97,7 +97,7 @@ struct ExportToolsView: View {
                         Button("Создать слайдшоу…") {
                             chooseSlideshowOutput()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .liquidGlassButtonStyle(prominent: true)
                         .disabled(photoCount == 0)
                     }
 

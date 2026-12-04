@@ -27,7 +27,6 @@ struct ContentView: View {
             .padding(DesignTokens.Space.lg)
         }
         .frame(minWidth: 600, maxWidth: .infinity, minHeight: 480, maxHeight: .infinity)
-        .background(DesignTokens.windowBackground)
         .sheet(item: $vm.collisionPrompt) { prompt in
             collisionSheet(prompt: prompt)
                 .onDisappear {
@@ -565,7 +564,7 @@ struct ContentView: View {
                         )
                         .frame(minWidth: 180)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassButtonStyle(prominent: true)
                     .controlSize(.large)
                     .disabled(!vm.canStart)
                 }
@@ -795,7 +794,7 @@ struct ContentView: View {
                     Button("Перезаписать") {
                         vm.resolveServerCollision(.overwrite(applyToAll: false))
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassButtonStyle(prominent: true)
                 }
 
                 Text("Для всех последующих совпадений:")

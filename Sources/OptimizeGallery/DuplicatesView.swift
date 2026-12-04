@@ -55,7 +55,7 @@ struct DuplicatesView: View {
                         Button("Найти дубликаты") {
                             Task { await vm.scan(using: libraryModel) }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .liquidGlassButtonStyle(prominent: true)
                         .disabled(libraryModel.items.count < 2 || libraryModel.isIndexing)
                     }
 

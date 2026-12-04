@@ -189,6 +189,7 @@ struct OptimizeGalleryApp: App {
     @StateObject private var comparisonVM = ComparisonPreviewViewModel()
     @StateObject private var faceBlurVM = FaceBlurViewModel()
     @StateObject private var exportToolsVM = ExportToolsViewModel()
+    @StateObject private var themeManager = ThemeManager()
 
     var body: some Scene {
         WindowGroup("Optimize Gallery") {
@@ -202,10 +203,15 @@ struct OptimizeGalleryApp: App {
                 comparisonVM: comparisonVM,
                 faceBlurVM: faceBlurVM,
                 exportToolsVM: exportToolsVM,
+                themeManager: themeManager,
                 activityCoordinator: appDelegate.activityCoordinator
             )
         }
         .defaultSize(width: 1040, height: 740)
         .windowResizability(.contentMinSize)
+
+        Settings {
+            SettingsView(themeManager: themeManager)
+        }
     }
 }

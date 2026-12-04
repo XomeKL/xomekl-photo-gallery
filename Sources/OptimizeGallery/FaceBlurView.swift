@@ -36,7 +36,7 @@ struct FaceBlurView: View {
                     Button("Размыть лица") {
                         Task { await vm.runBlur() }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .liquidGlassButtonStyle(prominent: true)
                     .disabled(vm.sourceURL == nil || vm.isProcessing)
 
                     Button {

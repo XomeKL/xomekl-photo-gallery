@@ -12,6 +12,7 @@ struct RootView: View {
     @ObservedObject var comparisonVM: ComparisonPreviewViewModel
     @ObservedObject var faceBlurVM: FaceBlurViewModel
     @ObservedObject var exportToolsVM: ExportToolsViewModel
+    @ObservedObject var themeManager: ThemeManager
     let activityCoordinator: ActivityCoordinator
     @State private var didCheckRecovery = false
 
@@ -39,9 +40,19 @@ struct RootView: View {
         } detail: {
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .background(DesignTokens.windowBackground)
+                .background(LiquidGlassBackdrop(theme: themeManager.currentTheme))
+                .toolbar {
+                    ToolbarItem(placement: .automatic) {
+                        SettingsLink {
+                            Label("Настройки", systemImage: "gearshape")
+                        }
+                        .help("Настройки (⌘,)")
+                    }
+                }
         }
-        .tint(DesignTokens.accent)
+        .tint(themeManager.currentTheme.accentColor)
+        .environment(\.themeAccent, themeManager.currentTheme.accentColor)
+        .preferredColorScheme(themeManager.currentTheme.preferredColorScheme)
         .frame(minWidth: 860, minHeight: 580)
         .popover(item: $toolsHubVM.activeHelpTopic) { topic in
             VStack(alignment: .leading, spacing: DesignTokens.Space.xs) {
@@ -248,6 +259,7 @@ struct RootView: View {
         comparisonVM: ComparisonPreviewViewModel(),
         faceBlurVM: FaceBlurViewModel(),
         exportToolsVM: ExportToolsViewModel(),
+        themeManager: ThemeManager(),
         activityCoordinator: ActivityCoordinator()
     )
     .frame(width: 960, height: 680)

@@ -36,7 +36,6 @@ struct GalleryView: View {
         }
         .padding(DesignTokens.Space.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(DesignTokens.windowBackground)
         .onChange(of: libraryModel.items.count) { _, _ in
             galleryVM.pruneSelection(validIDs: Set(libraryModel.items.map(\.id)))
         }
@@ -226,7 +225,7 @@ struct GalleryView: View {
                 let selectedItems = libraryModel.items.filter { galleryVM.selectedIDs.contains($0.id) }
                 onSendToProcessing(selectedItems)
             }
-            .buttonStyle(.borderedProminent)
+            .liquidGlassButtonStyle(prominent: true)
             .disabled(selectedCount == 0)
         }
     }
