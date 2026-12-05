@@ -222,6 +222,10 @@ struct OptimizeGalleryTestRunner {
             print("PASS: testHelpTopicsExitAndResumePopulated")
             record(.passed)
 
+            try await testParallelCopyFileWithProgress(tempRoot: tempRoot)
+            print("PASS: testParallelCopyFileWithProgress")
+            record(.passed)
+
             print("SUMMARY: \(passCount) PASS, \(skipCount) SKIP")
             if strictMode && skipCount > 0 {
                 fputs("TESTS_FAILED_STRICT: \(skipCount) test(s) skipped in strict mode\n", stderr)
@@ -814,6 +818,12 @@ struct OptimizeGalleryTestRunner {
         try check(decoded.useHardwareAcceleration == true, "Expected default useHardwareAcceleration true")
         try check(decoded.folderStructure == .flatten, "Expected default folderStructure .flatten")
         try check(decoded.includePhotos && decoded.includeVideos, "Expected default includePhotos & includeVideos true")
+        try check(decoded.serverUploadConcurrency == 2, "Expected default serverUploadConcurrency == 2")
+
+        let clampedLow = try JSONDecoder().decode(ProcessingSettings.self, from: Data("{\"serverUploadConcurrency\": 0}".utf8))
+        try check(clampedLow.serverUploadConcurrency == 1, "Expected serverUploadConcurrency clamped to 1")
+        let clampedHigh = try JSONDecoder().decode(ProcessingSettings.self, from: Data("{\"serverUploadConcurrency\": 9}".utf8))
+        try check(clampedHigh.serverUploadConcurrency == 4, "Expected serverUploadConcurrency clamped to 4")
     }
 
     static func testSingleFileScanInput(tempRoot: URL) throws {
@@ -829,6 +839,15 @@ struct OptimizeGalleryTestRunner {
         try Data("hi".utf8).write(to: ignored)
         let scanIgnored = MediaProcessor.scanInput(at: ignored)
         try check(scanIgnored.items.isEmpty && scanIgnored.skippedOtherCount == 1, "Expected unsupported single file skipped")
+        try check(scanIgnored.skippedOtherItems.count == 1 && scanIgnored.skippedOtherItems[0].relativePath == "doc.txt", "Expected skippedOtherItems for single file")
+
+        let subDir = root.appendingPathComponent("sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let archive = subDir.appendingPathComponent("backup.zip")
+        try Data("zip".utf8).write(to: archive)
+        let folderScan = MediaProcessor.scanInput(at: root)
+        try check(folderScan.skippedOtherCount == 2 && folderScan.skippedOtherItems.count == 2, "Expected 2 skipped items in folder scan")
+        try check(folderScan.skippedOtherItems.contains { $0.relativePath == "sub/backup.zip" && $0.reason.contains(".zip") }, "Expected sub/backup.zip with .zip reason")
     }
 
     // MARK: - Helpers
@@ -1403,6 +1422,19 @@ struct OptimizeGalleryTestRunner {
         settings.preset = .noCompression
         let noComp = SizeEstimator.estimateOutputBytes(inputBytes: 1_000_000, settings: settings, history: tooSmallHistory)
         try check(noComp == 1_000_000, "Expected noCompression to estimate 100%, got \(noComp)")
+
+        settings.preset = .custom
+        settings.photoQuality = 60
+        let customLow = SizeEstimator.estimateOutputBytes(photoBytes: 1_000_000, videoBytes: 0, settings: settings, history: tooSmallHistory)
+        settings.photoQuality = 95
+        let customHigh = SizeEstimator.estimateOutputBytes(photoBytes: 1_000_000, videoBytes: 0, settings: settings, history: tooSmallHistory)
+        try check(customHigh > customLow, "Expected custom estimate to increase with photoQuality (\(customLow) -> \(customHigh))")
+
+        settings.videoFormat = .mp4H264
+        let estH264 = SizeEstimator.estimateOutputBytes(photoBytes: 0, videoBytes: 1_000_000, settings: settings)
+        settings.videoFormat = .mp4HEVC
+        let estHEVC = SizeEstimator.estimateOutputBytes(photoBytes: 0, videoBytes: 1_000_000, settings: settings)
+        try check(estHEVC < estH264, "Expected H.265 estimate (\(estHEVC)) to be smaller than H.264 (\(estH264))")
     }
 
     static func testPreviewShrinksAtQ85(tempRoot: URL) throws {
@@ -2156,6 +2188,51 @@ struct OptimizeGalleryTestRunner {
     private static func createPatternPNG(at url: URL, width: Int, height: Int, horizontalStripes: Bool) {
         let img = makePatternCGImage(width: width, height: height, horizontalStripes: horizontalStripes)
         saveCGImage(img, to: url, utType: "public.png" as CFString, quality: nil)
+    }
+
+    static func testParallelCopyFileWithProgress(tempRoot: URL) async throws {
+        let srcDir = tempRoot.appendingPathComponent("parallel_src", isDirectory: true)
+        let dstDir = tempRoot.appendingPathComponent("parallel_dst", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dstDir, withIntermediateDirectories: true)
+
+        var pairs: [(src: URL, dst: URL, data: Data)] = []
+        let chunkSize = 150_000
+        for i in 0..<6 {
+            let data = Data(repeating: UInt8(0x10 + i), count: chunkSize)
+            let src = srcDir.appendingPathComponent("file_\(i).bin")
+            let dst = dstDir.appendingPathComponent("sub_\(i % 2)/file_\(i).bin")
+            try data.write(to: src)
+            pairs.append((src, dst, data))
+        }
+
+        let counter = TestCounter()
+        let tracker = ActiveProcessTracker()
+        let runID = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for pair in pairs {
+                group.addTask {
+                    try await MediaProcessor.copyFileWithProgress(
+                        from: pair.src,
+                        to: pair.dst,
+                        captureDate: Date(timeIntervalSince1970: 1_700_000_000),
+                        overwriteExisting: false,
+                        tracker: tracker,
+                        runID: runID,
+                        onBytesDelta: { delta in
+                            counter.add(delta)
+                        }
+                    )
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        try check(counter.value() == Int64(6 * chunkSize), "Expected total copied bytes \(6 * chunkSize), got \(counter.value())")
+        for pair in pairs {
+            let copied = try Data(contentsOf: pair.dst)
+            try check(copied == pair.data, "Expected copied file \(pair.dst.lastPathComponent) to match source")
+        }
     }
 }
 

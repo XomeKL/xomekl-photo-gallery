@@ -103,6 +103,13 @@ enum ServerFolderStatus: Equatable {
     case notADirectory
 }
 
+struct SkippedFileEntry: Identifiable, Sendable {
+    let id = UUID()
+    let url: URL
+    let fileName: String
+    let reason: String
+}
+
 @MainActor
 final class GalleryOptimizerViewModel: ObservableObject {
     private static let settingsKey = "OptimizeGallery.ProcessingSettings"
@@ -124,11 +131,17 @@ final class GalleryOptimizerViewModel: ObservableObject {
     @Published var scanSummaryText: String?
     @Published var isScanning = false
     @Published var serverStatus: ServerFolderStatus = .empty
+    @Published var isTestingServerSpeed = false
+    @Published var serverSpeedTestResult: String?
 
     @Published var phase: ProcessingPhase = .idle
     @Published var isProcessing = false
     @Published var totalFiles = 0
     @Published var processedFiles = 0
+    static let maxSkippedEntriesDisplay = 500
+    @Published var elapsedSeconds: TimeInterval = 0
+    @Published var skippedEntries: [SkippedFileEntry] = []
+    @Published var skippedOverflowCount: Int = 0
     @Published var currentVideoFraction: Double = 0
     @Published var currentFileName = ""
     @Published var currentFileStatus = ""
@@ -153,6 +166,44 @@ final class GalleryOptimizerViewModel: ObservableObject {
     @Published var pendingRecoverySettingsChanged = false
 
     private let journalStore = JobJournalStore()
+    private var elapsedTimer: Timer?
+
+    private func startElapsedTimer(from startTime: Date) {
+        elapsedTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isProcessing else { return }
+                self.elapsedSeconds = Date().timeIntervalSince(startTime)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        elapsedTimer = timer
+    }
+
+    private func stopElapsedTimer() {
+        elapsedTimer?.invalidate()
+        elapsedTimer = nil
+    }
+
+    func revealInFinder(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    private func appendSkippedEntry(_ entry: SkippedFileEntry) {
+        if skippedEntries.count < Self.maxSkippedEntriesDisplay {
+            skippedEntries.append(entry)
+        } else {
+            skippedOverflowCount += 1
+        }
+    }
+
+    private func setSkippedEntries(from scanItems: [SkippedScanItem]) {
+        let mapped = scanItems.prefix(Self.maxSkippedEntriesDisplay).map {
+            SkippedFileEntry(url: $0.url, fileName: $0.relativePath, reason: $0.reason)
+        }
+        skippedEntries = Array(mapped)
+        skippedOverflowCount = max(0, scanItems.count - Self.maxSkippedEntriesDisplay)
+    }
     private var journalFlushCounter = 0
     private var settingsEffectsTask: Task<Void, Never>?
 
@@ -217,14 +268,34 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
     var scanInputBytes: Int64? {
         guard let scan = cachedScan, scan.totalBytes > 0 else { return nil }
-        return scan.totalBytes
+        let selectedBytes = scan.items.reduce(Int64(0)) { sum, item in
+            switch item.kind {
+            case .photo: return settings.includePhotos ? sum + item.fileSize : sum
+            case .video: return settings.includeVideos ? sum + item.fileSize : sum
+            }
+        }
+        return selectedBytes > 0 ? selectedBytes : scan.totalBytes
     }
 
     var estimatedOutputBytes: Int64? {
-        guard let inputBytes = scanInputBytes else { return nil }
+        guard let scan = cachedScan, scan.totalBytes > 0 else { return nil }
+        var photoBytes: Int64 = 0
+        var videoBytes: Int64 = 0
+        for item in scan.items {
+            switch item.kind {
+            case .photo where settings.includePhotos:
+                photoBytes += item.fileSize
+            case .video where settings.includeVideos:
+                videoBytes += item.fileSize
+            default:
+                break
+            }
+        }
+        guard photoBytes + videoBytes > 0 else { return nil }
         let history = cachedSizeHistory[settings.preset.rawValue]
         return SizeEstimator.estimateOutputBytes(
-            inputBytes: inputBytes,
+            photoBytes: photoBytes,
+            videoBytes: videoBytes,
             settings: settings,
             history: history
         )
@@ -369,6 +440,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
         validationError = nil
         cachedScan = nil
         scanSummaryText = nil
+        skippedEntries = []
+        skippedOverflowCount = 0
 
         if outputFolder == nil {
             let parent = url.deletingLastPathComponent()
@@ -389,6 +462,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
             guard self.inputFolder == url, self.scanRunID == currentScanID else { return }
             self.cachedScan = scan
             self.isScanning = false
+            self.setSkippedEntries(from: scan.skippedOtherItems)
 
             let sizeStr = Self.byteFormatter.string(fromByteCount: scan.totalBytes)
             if scan.items.isEmpty {
@@ -408,6 +482,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
         inputFolder = rootURL
         summary = nil
         validationError = nil
+        skippedEntries = []
+        skippedOverflowCount = 0
 
         if outputFolder == nil {
             let parent = rootURL.deletingLastPathComponent()
@@ -456,6 +532,154 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
     func selectPreset(_ preset: CompressionPreset) {
         settings.applyPreset(preset)
+    }
+
+    func testServerSpeed() {
+        guard !isProcessing, !isTestingServerSpeed else { return }
+        let trimmed = settings.serverPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            serverSpeedTestResult = "Укажите путь к серверу"
+            return
+        }
+        let serverRoot = URL(fileURLWithPath: trimmed, isDirectory: true)
+        isTestingServerSpeed = true
+        serverSpeedTestResult = "Замер (32 МБ)…"
+
+        Task {
+            let outcome: (text: String, recommended: Int?) = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let fm = FileManager.default
+                    do {
+                        try fm.createDirectory(at: serverRoot, withIntermediateDirectories: true)
+                    } catch {
+                        continuation.resume(returning: ("Нет доступа: \(error.localizedDescription)", nil))
+                        return
+                    }
+
+                    let totalBytes = 32 * 1024 * 1024 // 32 MB equal volume for 1 vs 2 streams
+                    let halfBytes = totalBytes / 2     // 16 MB per stream in 2-stream test
+                    let chunkBytes = 4 * 1024 * 1024
+                    let chunk = Data(repeating: 0x5A, count: chunkBytes)
+                    let warmupChunk = Data(repeating: 0x5A, count: 2 * 1024 * 1024)
+
+                    let warmupURL = serverRoot.appendingPathComponent(".og_speed_warm_\(UUID().uuidString).tmp")
+                    let tmp1 = serverRoot.appendingPathComponent(".og_speed_1_\(UUID().uuidString).tmp")
+                    let tmp2a = serverRoot.appendingPathComponent(".og_speed_2a_\(UUID().uuidString).tmp")
+                    let tmp2b = serverRoot.appendingPathComponent(".og_speed_2b_\(UUID().uuidString).tmp")
+                    defer {
+                        try? fm.removeItem(at: warmupURL)
+                        try? fm.removeItem(at: tmp1)
+                        try? fm.removeItem(at: tmp2a)
+                        try? fm.removeItem(at: tmp2b)
+                    }
+
+                    func writeAndFsync(url: URL, totalSize: Int, block: Data) throws {
+                        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+                        guard fd >= 0 else {
+                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                        }
+                        defer { Darwin.close(fd) }
+
+                        var remaining = totalSize
+                        try block.withUnsafeBytes { rawBuf in
+                            guard let basePtr = rawBuf.baseAddress else { return }
+                            while remaining > 0 {
+                                let toWrite = min(remaining, block.count)
+                                var offset = 0
+                                while offset < toWrite {
+                                    let written = Darwin.write(fd, basePtr.advanced(by: offset), toWrite - offset)
+                                    if written < 0 {
+                                        if errno == EINTR { continue }
+                                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                                    }
+                                    offset += written
+                                }
+                                remaining -= toWrite
+                            }
+                        }
+                        if Darwin.fsync(fd) != 0 {
+                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                        }
+                    }
+
+                    do {
+                        // Warmup write to absorb initial SMB session handshake
+                        try writeAndFsync(url: warmupURL, totalSize: warmupChunk.count, block: warmupChunk)
+
+                        // 1 stream: 32 MB
+                        let t1Start = CFAbsoluteTimeGetCurrent()
+                        try writeAndFsync(url: tmp1, totalSize: totalBytes, block: chunk)
+                        let t1 = max(0.0001, CFAbsoluteTimeGetCurrent() - t1Start)
+
+                        // 2 parallel OS threads: 16 MB + 16 MB = 32 MB total
+                        let t2Start = CFAbsoluteTimeGetCurrent()
+                        let group = DispatchGroup()
+                        let lock = NSLock()
+                        var firstError: Error?
+
+                        for url in [tmp2a, tmp2b] {
+                            group.enter()
+                            DispatchQueue.global(qos: .userInitiated).async {
+                                defer { group.leave() }
+                                do {
+                                    try writeAndFsync(url: url, totalSize: halfBytes, block: chunk)
+                                } catch {
+                                    lock.lock()
+                                    if firstError == nil { firstError = error }
+                                    lock.unlock()
+                                }
+                            }
+                        }
+                        group.wait()
+                        if let firstError { throw firstError }
+
+                        let t2 = max(0.0001, CFAbsoluteTimeGetCurrent() - t2Start)
+
+                        if t1 < 0.05 || t2 < 0.05 {
+                            continuation.resume(returning: ("Быстрый диск/кэш (<50 мс) → выбрано 3 пот.", 3))
+                            return
+                        }
+
+                        let mbps1 = Double(totalBytes) / (1024 * 1024) / t1
+                        let mbps2 = Double(totalBytes) / (1024 * 1024) / t2
+
+                        let recommended = mbps2 > mbps1 * 1.10 ? (mbps2 > 150 ? 3 : 2) : 1
+                        let text = String(
+                            format: "1 пот.: %.1f МБ/с • 2 пот.: %.1f МБ/с → выбрано %d",
+                            mbps1, mbps2, recommended
+                        )
+                        continuation.resume(returning: (text, recommended))
+                    } catch {
+                        continuation.resume(returning: ("Ошибка теста: \(error.localizedDescription)", nil))
+                    }
+                }
+            }
+
+            self.serverSpeedTestResult = outcome.text
+            if let recommended = outcome.recommended {
+                self.settings.serverUploadConcurrency = recommended
+            }
+            self.isTestingServerSpeed = false
+        }
+    }
+
+    func resetForNewRun() {
+        guard !isProcessing else { return }
+        inputFolder = nil
+        outputFolder = nil
+        cachedScan = nil
+        scanSummaryText = nil
+        summary = nil
+        skippedEntries = []
+        skippedOverflowCount = 0
+        validationError = nil
+        totalFiles = 0
+        processedFiles = 0
+        elapsedSeconds = 0
+        bytesBeforeSoFar = 0
+        bytesAfterSoFar = 0
+        currentFileName = ""
+        currentFileStatus = ""
     }
 
     func markCustomIfNeeded() {
@@ -555,6 +779,9 @@ final class GalleryOptimizerViewModel: ObservableObject {
         phase = .processingMedia
         totalFiles = 0
         processedFiles = 0
+        elapsedSeconds = 0
+        skippedEntries = []
+        skippedOverflowCount = 0
         currentVideoFraction = 0
         uploadTotalFiles = 0
         uploadProcessedFiles = 0
@@ -571,6 +798,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
         let tracker = ActiveProcessTracker()
         activeTracker = tracker
         let startTime = Date()
+        startElapsedTimer(from: startTime)
         let runID = UUID()
         activeRunID = runID
         activeOutputRoot = outputURL
@@ -588,6 +816,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
         currentTask = Task {
             defer {
+                self.isProcessing = false
+                self.stopElapsedTimer()
                 if let jobID {
                     self.activityCoordinator?.unregister(jobID)
                     if self.activeJobID == jobID {
@@ -611,6 +841,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
                 }.value
             }
 
+            self.setSkippedEntries(from: scan.skippedOtherItems)
+
             let selectedItems = scan.items.filter { item in
                 switch item.kind {
                 case .photo: return capturedSettings.includePhotos
@@ -620,6 +852,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
 
             if selectedItems.isEmpty {
                 self.isProcessing = false
+                self.stopElapsedTimer()
                 self.phase = .idle
                 self.currentFileName = ""
                 self.currentFileStatus = ""
@@ -633,9 +866,27 @@ final class GalleryOptimizerViewModel: ObservableObject {
                 try FileManager.default.createDirectory(at: outputURL, withIntermediateDirectories: true)
             } catch {
                 self.isProcessing = false
+                self.stopElapsedTimer()
                 self.phase = .idle
                 self.validationError = "Не удалось создать папку назначения: \(error.localizedDescription)"
                 return
+            }
+
+            if let capValues = try? outputURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]),
+               let availableBytes = capValues.volumeAvailableCapacityForImportantUsage ?? capValues.volumeAvailableCapacity.map(Int64.init) {
+                let selectedBytes = selectedItems.reduce(Int64(0)) { $0 + $1.fileSize }
+                let minRequired: Int64 = capturedSettings.preset == .noCompression
+                    ? selectedBytes
+                    : min(selectedBytes, max(512 * 1024 * 1024, selectedBytes / 4))
+                if availableBytes < max(256 * 1024 * 1024, minRequired) {
+                    let availStr = Self.byteFormatter.string(fromByteCount: availableBytes)
+                    let reqStr = Self.byteFormatter.string(fromByteCount: minRequired)
+                    self.phase = .idle
+                    self.currentFileName = ""
+                    self.currentFileStatus = ""
+                    self.validationError = "Недостаточно свободного места на диске (доступно \(availStr), требуется ~\(reqStr))."
+                    return
+                }
             }
 
             self.totalFiles = selectedItems.count
@@ -753,6 +1004,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
                             case .skip(let applyToAll):
                                 if applyToAll { localAllPolicy = .skipAll }
                                 skippedLocalCount += 1
+                                let srcDisplay = item.relativeSubfolder.isEmpty ? item.url.lastPathComponent : "\(item.relativeSubfolder)/\(item.url.lastPathComponent)"
+                                self.appendSkippedEntry(SkippedFileEntry(url: item.url, fileName: srcDisplay, reason: "Уже есть в папке назначения (\(relDisplay))"))
                                 continue
                             case .rename(let applyToAll):
                                 if applyToAll { localAllPolicy = .renameAll }
@@ -784,6 +1037,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
                 } catch {
                     prepFailedCount += 1
                     prepErrors.append("\(item.url.lastPathComponent): \(error.localizedDescription)")
+                    let srcDisplay = item.relativeSubfolder.isEmpty ? item.url.lastPathComponent : "\(item.relativeSubfolder)/\(item.url.lastPathComponent)"
+                    self.appendSkippedEntry(SkippedFileEntry(url: item.url, fileName: srcDisplay, reason: "Ошибка: \(error.localizedDescription)"))
                 }
             }
 
@@ -984,6 +1239,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         } else {
                             result.failedFiles += 1
                             result.errors.append("\(prepared.item.url.lastPathComponent): \(error.localizedDescription)")
+                            let srcDisplay = prepared.item.relativeSubfolder.isEmpty ? prepared.item.url.lastPathComponent : "\(prepared.item.relativeSubfolder)/\(prepared.item.url.lastPathComponent)"
+                            self.appendSkippedEntry(SkippedFileEntry(url: prepared.item.url, fileName: srcDisplay, reason: "Ошибка: \(error.localizedDescription)"))
                             let srcPath = prepared.item.url.standardizedFileURL.path
                             if let idx = entryIndexBySrcPath[srcPath] {
                                 journal.entries[idx].localStatus = .failed
@@ -1065,6 +1322,8 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     } else {
                         result.failedFiles += 1
                         result.errors.append("\(prepared.item.url.lastPathComponent): \(error.localizedDescription)")
+                        let srcDisplay = prepared.item.relativeSubfolder.isEmpty ? prepared.item.url.lastPathComponent : "\(prepared.item.relativeSubfolder)/\(prepared.item.url.lastPathComponent)"
+                        self.appendSkippedEntry(SkippedFileEntry(url: prepared.item.url, fileName: srcDisplay, reason: "Ошибка: \(error.localizedDescription)"))
                         if let idx = entryIndexBySrcPath[videoSrcPath] {
                             journal.entries[idx].localStatus = .failed
                             journal.entries[idx].error = error.localizedDescription
@@ -1090,6 +1349,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     journal.interruptedAt = Date()
                     self.flushJournal(&journal, force: true)
                     self.isProcessing = false
+                    self.stopElapsedTimer()
                     self.phase = .idle
                     self.currentFileName = ""
                     self.currentFileStatus = ""
@@ -1125,6 +1385,9 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     allPolicy = .overwriteAll
                 }
 
+                var uploadQueue: [(record: ProcessedOutputRecord, targetURL: URL, shouldOverwrite: Bool)] = []
+                uploadQueue.reserveCapacity(outputRecords.count)
+
                 for record in outputRecords {
                     if tracker.isCancelled || Task.isCancelled {
                         result.wasCancelled = true
@@ -1137,10 +1400,6 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         self.uploadTotalBytes = max(0, self.uploadTotalBytes - record.fileSize)
                         self.uploadProcessedFiles += 1
                         continue
-                    }
-
-                    if let idx = entryIndexBySrcPath[record.srcPath] {
-                        journal.currentEntryIndex = idx
                     }
 
                     var targetURL = serverRoot.appendingPathComponent(record.relativePath)
@@ -1169,6 +1428,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
                         case .skip(let applyToAll):
                             if applyToAll { allPolicy = .skipAll }
                             result.skippedUploadFiles += 1
+                            self.appendSkippedEntry(SkippedFileEntry(url: record.localURL, fileName: record.relativePath, reason: "Уже есть на сервере"))
                             self.uploadTotalBytes = max(0, self.uploadTotalBytes - record.fileSize)
                             self.uploadProcessedFiles += 1
                             if let idx = entryIndexBySrcPath[record.srcPath] {
@@ -1189,61 +1449,90 @@ final class GalleryOptimizerViewModel: ObservableObject {
                     }
 
                     if result.wasCancelled { break }
+                    uploadQueue.append((record: record, targetURL: targetURL, shouldOverwrite: shouldOverwrite))
+                }
 
-                    self.currentFileName = targetURL.lastPathComponent
-                    self.currentFileStatus = "Копирование на сервер"
-
-                    do {
-                        try await MediaProcessor.copyFileWithProgress(
-                            from: record.localURL,
-                            to: targetURL,
-                            captureDate: record.captureDate,
-                            overwriteExisting: shouldOverwrite,
-                            tracker: tracker,
-                            runID: runID,
-                            onBytesDelta: { delta in
-                                // Runs once per copied MB on a background thread. Accumulate
-                                // without touching @Published state, then publish the sum at
-                                // a UI-friendly rate instead of re-rendering the view per chunk.
-                                uploadProgressUI.accumulate(delta) { [weak self] in
-                                    guard let self, self.isProcessing, self.phase == .uploadingToServer else { return }
-                                    self.uploadCopiedBytes = uploadProgressUI.value
-                                    let elapsed = max(0.2, Date().timeIntervalSince(uploadStartTime))
-                                    self.uploadSpeedBytesPerSec = Double(self.uploadCopiedBytes) / elapsed
+                if !result.wasCancelled && !uploadQueue.isEmpty {
+                    let maxUploadConcurrency = min(4, max(1, capturedSettings.serverUploadConcurrency))
+                    await withTaskGroup(of: (ProcessedOutputRecord, URL, Result<Void, Error>).self) { group in
+                        var nextIndex = 0
+                        @MainActor func enqueueNext() {
+                            guard nextIndex < uploadQueue.count, !tracker.isCancelled, !Task.isCancelled else { return }
+                            let item = uploadQueue[nextIndex]
+                            nextIndex += 1
+                            self.currentFileName = item.targetURL.lastPathComponent
+                            self.currentFileStatus = maxUploadConcurrency > 1
+                                ? "Копирование на сервер (\(maxUploadConcurrency) пот.)"
+                                : "Копирование на сервер"
+                            group.addTask {
+                                do {
+                                    try await MediaProcessor.copyFileWithProgress(
+                                        from: item.record.localURL,
+                                        to: item.targetURL,
+                                        captureDate: item.record.captureDate,
+                                        overwriteExisting: item.shouldOverwrite,
+                                        tracker: tracker,
+                                        runID: runID,
+                                        onBytesDelta: { delta in
+                                            // Runs once per copied MB on a background thread. Accumulate
+                                            // without touching @Published state, then publish the sum at
+                                            // a UI-friendly rate instead of re-rendering the view per chunk.
+                                            uploadProgressUI.accumulate(delta) { [weak self] in
+                                                guard let self, self.isProcessing, self.phase == .uploadingToServer else { return }
+                                                self.uploadCopiedBytes = uploadProgressUI.value
+                                                let elapsed = max(0.2, Date().timeIntervalSince(uploadStartTime))
+                                                self.uploadSpeedBytesPerSec = Double(self.uploadCopiedBytes) / elapsed
+                                            }
+                                        }
+                                    )
+                                    return (item.record, item.targetURL, .success(()))
+                                } catch {
+                                    return (item.record, item.targetURL, .failure(error))
                                 }
                             }
-                        )
-                        result.uploadedFiles += 1
-                        result.uploadedBytes += record.fileSize
-                        if let idx = entryIndexBySrcPath[record.srcPath] {
-                            let targetStdPath = targetURL.standardizedFileURL.path
-                            let serverRel: String
-                            if targetStdPath.hasPrefix(serverRootPath + "/") {
-                                serverRel = String(targetStdPath.dropFirst(serverRootPath.count + 1))
-                            } else {
-                                serverRel = record.relativePath
-                            }
-                            journal.entries[idx].serverRelativePath = serverRel
-                            journal.entries[idx].uploadStatus = .done
-                            journal.entries[idx].error = nil
-                            self.flushJournal(&journal, force: false)
                         }
-                    } catch {
-                        if case MediaProcessorError.cancelled = error {
-                            result.wasCancelled = true
-                            break
-                        } else {
-                            result.failedUploadFiles += 1
-                            result.errors.append("Сервер (\(record.relativePath)): \(error.localizedDescription)")
-                            if let idx = entryIndexBySrcPath[record.srcPath] {
-                                journal.entries[idx].uploadStatus = .failed
-                                journal.entries[idx].error = error.localizedDescription
-                                self.flushJournal(&journal, force: true)
+
+                        for _ in 0..<min(maxUploadConcurrency, uploadQueue.count) {
+                            enqueueNext()
+                        }
+
+                        for await (record, targetURL, uploadResult) in group {
+                            switch uploadResult {
+                            case .success:
+                                result.uploadedFiles += 1
+                                result.uploadedBytes += record.fileSize
+                                if let idx = entryIndexBySrcPath[record.srcPath] {
+                                    let targetStdPath = targetURL.standardizedFileURL.path
+                                    let serverRel: String
+                                    if targetStdPath.hasPrefix(serverRootPath + "/") {
+                                        serverRel = String(targetStdPath.dropFirst(serverRootPath.count + 1))
+                                    } else {
+                                        serverRel = record.relativePath
+                                    }
+                                    journal.entries[idx].serverRelativePath = serverRel
+                                    journal.entries[idx].uploadStatus = .done
+                                    journal.entries[idx].error = nil
+                                    self.flushJournal(&journal, force: false)
+                                }
+                            case .failure(let error):
+                                if case MediaProcessorError.cancelled = error {
+                                    result.wasCancelled = true
+                                } else {
+                                    result.failedUploadFiles += 1
+                                    result.errors.append("Сервер (\(record.relativePath)): \(error.localizedDescription)")
+                                    self.appendSkippedEntry(SkippedFileEntry(url: record.localURL, fileName: record.relativePath, reason: "Ошибка отправки на сервер: \(error.localizedDescription)"))
+                                    if let idx = entryIndexBySrcPath[record.srcPath] {
+                                        journal.entries[idx].uploadStatus = .failed
+                                        journal.entries[idx].error = error.localizedDescription
+                                        self.flushJournal(&journal, force: true)
+                                    }
+                                }
                             }
+
+                            self.uploadProcessedFiles += 1
+                            enqueueNext()
                         }
                     }
-
-                    self.uploadProcessedFiles += 1
                 }
             }
 
@@ -1260,6 +1549,7 @@ final class GalleryOptimizerViewModel: ObservableObject {
             result.elapsedSeconds = Date().timeIntervalSince(startTime)
 
             self.isProcessing = false
+            self.stopElapsedTimer()
             self.phase = .idle
             self.currentVideoFraction = 0
             self.currentFileName = ""

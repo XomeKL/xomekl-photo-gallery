@@ -11,7 +11,7 @@ public enum CompressionPreset: String, CaseIterable, Identifiable, Codable, Send
     public var id: String { rawValue }
 
     public static var selectableCases: [CompressionPreset] {
-        [.compact, .balanced, .highQuality, .noCompression]
+        [.compact, .balanced, .highQuality, .noCompression, .custom]
     }
 
     public var subtitle: String {
@@ -233,6 +233,7 @@ public struct ProcessingSettings: Codable, Equatable, Sendable {
     public var uploadToServerEnabled: Bool = false
     public var serverPath: String = "/Volumes/Files/Photo"
     public var serverCollisionMode: ServerCollisionMode = .ask
+    public var serverUploadConcurrency: Int = 2
 
     public init() {}
 
@@ -259,6 +260,8 @@ public struct ProcessingSettings: Codable, Equatable, Sendable {
         uploadToServerEnabled = try c.decodeIfPresent(Bool.self, forKey: .uploadToServerEnabled) ?? defaults.uploadToServerEnabled
         serverPath = try c.decodeIfPresent(String.self, forKey: .serverPath) ?? defaults.serverPath
         serverCollisionMode = try c.decodeIfPresent(ServerCollisionMode.self, forKey: .serverCollisionMode) ?? defaults.serverCollisionMode
+        let decodedConcurrency = try c.decodeIfPresent(Int.self, forKey: .serverUploadConcurrency) ?? defaults.serverUploadConcurrency
+        serverUploadConcurrency = min(4, max(1, decodedConcurrency))
     }
 
     public mutating func applyPreset(_ newPreset: CompressionPreset) {
@@ -310,18 +313,39 @@ public struct MediaItem: Sendable {
     }
 }
 
+public struct SkippedScanItem: Sendable, Equatable {
+    public let url: URL
+    public let relativePath: String
+    public let reason: String
+
+    public init(url: URL, relativePath: String, reason: String) {
+        self.url = url
+        self.relativePath = relativePath
+        self.reason = reason
+    }
+}
+
 public struct FolderScanResult: Sendable {
     public let items: [MediaItem]
     public let photoCount: Int
     public let videoCount: Int
     public let skippedOtherCount: Int
+    public let skippedOtherItems: [SkippedScanItem]
     public let totalBytes: Int64
 
-    public init(items: [MediaItem], photoCount: Int, videoCount: Int, skippedOtherCount: Int, totalBytes: Int64) {
+    public init(
+        items: [MediaItem],
+        photoCount: Int,
+        videoCount: Int,
+        skippedOtherCount: Int,
+        skippedOtherItems: [SkippedScanItem] = [],
+        totalBytes: Int64
+    ) {
         self.items = items
         self.photoCount = photoCount
         self.videoCount = videoCount
         self.skippedOtherCount = skippedOtherCount
+        self.skippedOtherItems = skippedOtherItems
         self.totalBytes = totalBytes
     }
 }

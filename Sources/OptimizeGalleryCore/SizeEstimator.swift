@@ -26,6 +26,43 @@ public enum SizeEstimator {
         return min(maxRatio, max(minRatio, ratio))
     }
 
+    private static func photoRatio(for settings: ProcessingSettings) -> Double {
+        let photoNorm = (settings.photoQuality - 60.0) / 35.0
+        let photoBase = 0.22 + photoNorm * 0.45
+        let formatFactor: Double = switch settings.photoFormat {
+        case .jpeg: 1.0
+        case .heic: 0.65
+        case .avif: 0.55
+        }
+        let dimFactor: Double = switch settings.photoMaxDimension {
+        case .original: 1.15
+        case .p3840: 1.0
+        case .p2560: 0.85
+        case .p1920: 0.70
+        }
+        return clampRatio(photoBase * formatFactor * dimFactor)
+    }
+
+    private static func videoRatio(for settings: ProcessingSettings) -> Double {
+        let videoBase: Double = switch settings.videoQuality {
+        case .compact: 0.25
+        case .medium: 0.40
+        case .high: 0.62
+        }
+        let videoResFactor: Double = switch settings.videoMaxResolution {
+        case .original: 1.15
+        case .p2160: 1.0
+        case .p1440: 0.90
+        case .p1080: 0.80
+        case .p720: 0.60
+        }
+        let videoCodecFactor: Double = switch settings.videoFormat {
+        case .mp4H264: 1.0
+        case .mp4HEVC: 0.70
+        }
+        return clampRatio(videoBase * videoResFactor * videoCodecFactor)
+    }
+
     public static func defaultRatio(for settings: ProcessingSettings) -> Double {
         switch settings.preset {
         case .compact:
@@ -37,9 +74,7 @@ public enum SizeEstimator {
         case .noCompression:
             return 1.0
         case .custom:
-            let normalized = (settings.photoQuality - 60.0) / 35.0
-            let estimated = 0.22 + normalized * 0.45
-            return clampRatio(estimated)
+            return clampRatio((photoRatio(for: settings) + videoRatio(for: settings)) / 2.0)
         }
     }
 
@@ -53,9 +88,31 @@ public enum SizeEstimator {
             return inputBytes
         }
 
-        let rawRatio = history?.averageRatio ?? defaultRatio(for: settings)
+        // For .custom, always recalculate dynamically from current sliders/settings
+        // instead of freezing on a historical average from an earlier custom run.
+        let rawRatio = (settings.preset == .custom ? nil : history?.averageRatio) ?? defaultRatio(for: settings)
         let ratio = clampRatio(rawRatio)
         return max(0, Int64((Double(inputBytes) * ratio).rounded()))
+    }
+
+    public static func estimateOutputBytes(
+        photoBytes: Int64,
+        videoBytes: Int64,
+        settings: ProcessingSettings,
+        history: CompressionStats? = nil
+    ) -> Int64 {
+        let total = photoBytes + videoBytes
+        guard total > 0 else { return 0 }
+        if settings.preset == .noCompression {
+            return total
+        }
+        if settings.preset != .custom, let avg = history?.averageRatio {
+            return max(0, Int64((Double(total) * clampRatio(avg)).rounded()))
+        }
+
+        let estPhoto = Double(photoBytes) * photoRatio(for: settings)
+        let estVideo = Double(videoBytes) * videoRatio(for: settings)
+        return max(0, Int64((estPhoto + estVideo).rounded()))
     }
 
     public static func recordingRun(

@@ -3,8 +3,8 @@ set -euo pipefail
 
 APP_NAME="OptimizeGallery"
 APP_DISPLAY_NAME="Optimize Gallery"
-APP_VERSION="${APP_VERSION:-2.1}"
-APP_BUILD="${APP_BUILD:-17}"
+APP_VERSION="${APP_VERSION:-2.2}"
+APP_BUILD="${APP_BUILD:-18}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SCRATCH_DIR="${SCRIPT_DIR}/.build"
@@ -24,6 +24,15 @@ mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources"
 
 cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+
+# Bundle static ffmpeg / ffprobe if present in Vendor/bin/
+for tool in ffmpeg ffprobe; do
+    if [[ -f "${SCRIPT_DIR}/Vendor/bin/${tool}" ]]; then
+        cp "${SCRIPT_DIR}/Vendor/bin/${tool}" "${APP_BUNDLE}/Contents/Resources/${tool}"
+        chmod +x "${APP_BUNDLE}/Contents/Resources/${tool}"
+        echo "Bundled ${tool} into Contents/Resources/"
+    fi
+done
 
 # Generate AppIcon.icns
 ICONSET_DIR="${TMPDIR:-/tmp}/${APP_NAME}.iconset"

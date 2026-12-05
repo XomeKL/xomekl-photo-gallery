@@ -535,6 +535,45 @@ struct ContentView: View {
                         .disabled(vm.isProcessing)
                     }
 
+                    HStack {
+                        Text("Потоков отправки")
+                            .font(.subheadline)
+                            .frame(width: 105, alignment: .leading)
+
+                        Picker("", selection: $vm.settings.serverUploadConcurrency) {
+                            Text("1").tag(1)
+                            Text("2").tag(2)
+                            Text("3").tag(3)
+                            Text("4").tag(4)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .disabled(vm.isProcessing)
+                    }
+
+                    HStack(spacing: DesignTokens.Space.sm) {
+                        Button {
+                            vm.testServerSpeed()
+                        } label: {
+                            if vm.isTestingServerSpeed {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Замер…")
+                                }
+                            } else {
+                                Label("Проверить скорость", systemImage: "speedometer")
+                            }
+                        }
+                        .disabled(vm.isProcessing || vm.isTestingServerSpeed)
+
+                        if let speedResult = vm.serverSpeedTestResult {
+                            Text(speedResult)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     Text("Локальные файлы в папке назначения сохранятся.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -603,6 +642,42 @@ struct ContentView: View {
                     }
                 }
             }
+
+            if !vm.skippedEntries.isEmpty {
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Пропущено / с ошибками: \(vm.skippedEntries.count + vm.skippedOverflowCount)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(vm.skippedEntries) { entry in
+                                HStack(spacing: DesignTokens.Space.xs) {
+                                    Button(entry.fileName) {
+                                        vm.revealInFinder(entry.url)
+                                    }
+                                    .buttonStyle(.link)
+                                    .font(.caption.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help("Показать в Finder")
+                                    Spacer()
+                                    Text(entry.reason)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if vm.skippedOverflowCount > 0 {
+                                Text("…и ещё \(vm.skippedOverflowCount) файлов (показаны первые \(GalleryOptimizerViewModel.maxSkippedEntriesDisplay))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 2)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 140)
+                }
+            }
         }
         .padding(DesignTokens.Space.md)
         .background(DesignTokens.subtleSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.lg))
@@ -617,11 +692,11 @@ struct ContentView: View {
         case .processingMedia:
             if vm.totalFiles > 0 {
                 let stagePrefix = vm.settings.uploadToServerEnabled ? "Этап 1/2 • " : ""
-                Text("\(stagePrefix)\(vm.processedFiles) из \(vm.totalFiles) (\(percent)%)")
+                Text("\(stagePrefix)\(vm.processedFiles) из \(vm.totalFiles) (\(percent)%) • \(formatDuration(vm.elapsedSeconds))")
                     .font(.subheadline.monospacedDigit().weight(.medium))
             }
         case .uploadingToServer:
-            Text("Этап 2/2 (Сервер) • \(vm.uploadProcessedFiles) из \(vm.uploadTotalFiles) (\(percent)%)")
+            Text("Этап 2/2 (Сервер) • \(vm.uploadProcessedFiles) из \(vm.uploadTotalFiles) (\(percent)%) • \(formatDuration(vm.elapsedSeconds))")
                 .font(.subheadline.monospacedDigit().weight(.medium))
         }
     }
@@ -652,6 +727,12 @@ struct ContentView: View {
                             vm.openOutputInFinder()
                         } label: {
                             Label("Открыть папку", systemImage: "folder")
+                        }
+
+                        Button {
+                            vm.resetForNewRun()
+                        } label: {
+                            Label("Сбросить", systemImage: "arrow.counterclockwise")
                         }
                     }
 

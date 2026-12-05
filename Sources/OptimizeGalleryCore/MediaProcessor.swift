@@ -145,6 +145,17 @@ public final class MediaProcessor {
     }
 
     public static func findExecutable(named name: String) -> String? {
+        var bundledCandidates: [String] = []
+        if let resourceURL = Bundle.main.resourceURL {
+            bundledCandidates.append(resourceURL.appendingPathComponent(name).path)
+        }
+        if let executableDir = Bundle.main.executableURL?.deletingLastPathComponent() {
+            bundledCandidates.append(executableDir.appendingPathComponent(name).path)
+        }
+        for path in bundledCandidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+
         let candidates = [
             "/opt/homebrew/bin/\(name)",
             "/usr/local/bin/\(name)",
@@ -181,7 +192,16 @@ public final class MediaProcessor {
                 let item = MediaItem(url: url, relativeSubfolder: "", kind: .video, fileSize: size)
                 return FolderScanResult(items: [item], photoCount: 0, videoCount: 1, skippedOtherCount: 0, totalBytes: size)
             } else {
-                return FolderScanResult(items: [], photoCount: 0, videoCount: 0, skippedOtherCount: 1, totalBytes: 0)
+                let reason = ext.isEmpty ? "Без расширения (не фото/видео)" : "Формат .\(ext) не поддерживается"
+                let skipped = SkippedScanItem(url: url, relativePath: url.lastPathComponent, reason: reason)
+                return FolderScanResult(
+                    items: [],
+                    photoCount: 0,
+                    videoCount: 0,
+                    skippedOtherCount: 1,
+                    skippedOtherItems: [skipped],
+                    totalBytes: 0
+                )
             }
         }
 
@@ -203,6 +223,7 @@ public final class MediaProcessor {
         var photoCount = 0
         var videoCount = 0
         var skippedOtherCount = 0
+        var skippedOtherItems: [SkippedScanItem] = []
         var totalBytes: Int64 = 0
 
         for case let fileURL as URL in enumerator {
@@ -220,6 +241,12 @@ public final class MediaProcessor {
                 continue
             }
 
+            let parentComps = fileURL.deletingLastPathComponent().standardizedFileURL.pathComponents
+            var relSubfolder = ""
+            if parentComps.count > rootComps.count && Array(parentComps.prefix(rootComps.count)) == rootComps {
+                relSubfolder = parentComps.dropFirst(rootComps.count).joined(separator: "/")
+            }
+
             let ext = fileURL.pathExtension.lowercased()
             let kind: MediaKind
             if photoExtensions.contains(ext) {
@@ -230,13 +257,10 @@ public final class MediaProcessor {
                 videoCount += 1
             } else {
                 skippedOtherCount += 1
+                let relPath = relSubfolder.isEmpty ? fileURL.lastPathComponent : "\(relSubfolder)/\(fileURL.lastPathComponent)"
+                let reason = ext.isEmpty ? "Без расширения (не фото/видео)" : "Формат .\(ext) не поддерживается"
+                skippedOtherItems.append(SkippedScanItem(url: fileURL, relativePath: relPath, reason: reason))
                 continue
-            }
-
-            let parentComps = fileURL.deletingLastPathComponent().standardizedFileURL.pathComponents
-            var relSubfolder = ""
-            if parentComps.count > rootComps.count && Array(parentComps.prefix(rootComps.count)) == rootComps {
-                relSubfolder = parentComps.dropFirst(rootComps.count).joined(separator: "/")
             }
 
             let size = Int64(values.fileSize ?? 0)
@@ -245,11 +269,13 @@ public final class MediaProcessor {
         }
 
         items.sort { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+        skippedOtherItems.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
         return FolderScanResult(
             items: items,
             photoCount: photoCount,
             videoCount: videoCount,
             skippedOtherCount: skippedOtherCount,
+            skippedOtherItems: skippedOtherItems,
             totalBytes: totalBytes
         )
     }
