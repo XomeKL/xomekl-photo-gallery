@@ -31,6 +31,7 @@ public struct VideoMetadata: Sendable {
     public let colorTransfer: String?
     public let colorSpace: String?
     public let hasTextSubtitles: Bool
+    public let decodableAudioStreamIndices: [Int]?
 
     public init(
         captureDate: Date? = nil,
@@ -42,7 +43,8 @@ public struct VideoMetadata: Sendable {
         colorPrimaries: String? = nil,
         colorTransfer: String? = nil,
         colorSpace: String? = nil,
-        hasTextSubtitles: Bool = false
+        hasTextSubtitles: Bool = false,
+        decodableAudioStreamIndices: [Int]? = nil
     ) {
         self.captureDate = captureDate
         self.durationSeconds = durationSeconds
@@ -54,6 +56,7 @@ public struct VideoMetadata: Sendable {
         self.colorTransfer = colorTransfer
         self.colorSpace = colorSpace
         self.hasTextSubtitles = hasTextSubtitles
+        self.decodableAudioStreamIndices = decodableAudioStreamIndices
     }
 }
 
@@ -263,6 +266,10 @@ public enum MetadataExtractor {
         var colorTransfer: String?
         var colorSpace: String?
         var hasTextSubtitles = false
+        var audioOrdinal = 0
+        var decodableAudioIndices: [Int] = []
+        var hasUnsupportedAudio = false
+        let unsupportedAudioCodecs: Set<String> = ["apple_apac", "apac", "unknown", ""]
 
         if let format = json["format"] as? [String: Any] {
             if let durStr = format["duration"] as? String, let dur = Double(durStr), dur > 0 {
@@ -293,6 +300,14 @@ public enum MetadataExtractor {
                        transfer == "smpte2084" || transfer == "arib-std-b67" {
                         isHDR = true
                     }
+                } else if codecType == "audio" {
+                    let codecName = (stream["codec_name"] as? String)?.lowercased() ?? ""
+                    if unsupportedAudioCodecs.contains(codecName) {
+                        hasUnsupportedAudio = true
+                    } else {
+                        decodableAudioIndices.append(audioOrdinal)
+                    }
+                    audioOrdinal += 1
                 } else if codecType == "subtitle" {
                     if let codecName = (stream["codec_name"] as? String)?.lowercased(),
                        textSubtitleCodecs.contains(codecName) {
@@ -319,7 +334,8 @@ public enum MetadataExtractor {
             colorPrimaries: colorPrimaries,
             colorTransfer: colorTransfer,
             colorSpace: colorSpace,
-            hasTextSubtitles: hasTextSubtitles
+            hasTextSubtitles: hasTextSubtitles,
+            decodableAudioStreamIndices: hasUnsupportedAudio ? decodableAudioIndices : nil
         )
     }
 

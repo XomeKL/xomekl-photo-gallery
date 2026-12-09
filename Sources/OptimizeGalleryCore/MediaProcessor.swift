@@ -637,9 +637,16 @@ public final class MediaProcessor {
             "-loglevel", "error",
             "-progress", "pipe:1",
             "-i", item.url.path,
-            "-map", "0:v:0",
-            "-map", "0:a?"
+            "-map", "0:v:0"
         ]
+
+        if let audioIndices = videoInfo?.decodableAudioStreamIndices {
+            for idx in audioIndices {
+                args += ["-map", "0:a:\(idx)"]
+            }
+        } else {
+            args += ["-map", "0:a?"]
+        }
 
         if videoInfo?.hasTextSubtitles == true {
             args += ["-map", "0:s?", "-c:s", "mov_text"]
